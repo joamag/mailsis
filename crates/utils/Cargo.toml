@@ -8,7 +8,7 @@ repository = "https://github.com/joamag/mailsis"
 keywords = ["email", "smtp", "imap", "server"]
 readme = "../../README.md"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.89"
 
 [features]
 default = []
