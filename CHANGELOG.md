@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-*
+* Fixed the build failing against the latest rustls release
+* Fixed the SMTP server crashing at startup when built with email authentication support
 
 ## [0.2.4] - 2026-04-24
 
