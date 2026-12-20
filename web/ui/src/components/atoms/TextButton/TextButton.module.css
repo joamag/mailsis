@@ -1,0 +1,20 @@
+.button {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    flex: none;
+    padding: 8px 10px;
+    border-radius: 9px;
+    color: var(--link);
+    font-weight: 600;
+    transition: background var(--quick) var(--ease);
+}
+
+.button:hover {
+    background: var(--hover);
+}
+
+.button svg {
+    width: 18px;
+    height: 18px;
+}

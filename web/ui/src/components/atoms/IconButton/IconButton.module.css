@@ -1,0 +1,25 @@
+.button {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 38px;
+    height: 38px;
+    border-radius: var(--radius-button);
+    transition:
+        background var(--quick) var(--ease),
+        transform var(--quick) var(--ease);
+}
+
+.button:hover {
+    background: var(--hover);
+}
+
+.button:active {
+    transform: scale(0.9);
+}
+
+/* A star that is on is filled with the accent. */
+.pressed svg {
+    fill: var(--accent);
+    stroke: var(--accent);
+}

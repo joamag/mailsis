@@ -1,0 +1,23 @@
+.door {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    height: 100%;
+    overflow-y: auto;
+}
+
+.sea {
+    min-height: 0;
+    background: var(--brown);
+    overflow: hidden;
+}
+
+.side {
+    display: flex;
+}
+
+@media (max-width: 820px) {
+    .door {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: 210px 1fr;
+    }
+}
