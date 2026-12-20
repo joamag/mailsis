@@ -1,8 +1,5 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/joamag/mailsis/master/res/logo-dark.svg" />
-    <img src="https://raw.githubusercontent.com/joamag/mailsis/master/res/logo.svg" alt="Mailsis" width="420" />
-  </picture>
+  <img src="https://raw.githubusercontent.com/joamag/mailsis/master/res/logo-outline.svg" alt="Mailsis" width="430" />
 
   **Simple (yet efficient) [SMTP](https://datatracker.ietf.org/doc/html/rfc5321) and [IMAP](https://datatracker.ietf.org/doc/html/rfc3501) server 📬**
 </div>
