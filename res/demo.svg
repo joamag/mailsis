@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 532" width="940" height="532" role="img" aria-label="A message sent over SMTP and read back over IMAP">
+  <rect width="940" height="532" rx="12" fill="#2C1510"/>
+  <line x1="470" y1="24" x2="470" y2="508" stroke="#7A4430"/>
+  <text x="32" y="42" fill="#FFEFE4" font-size="17" font-weight="700" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif">Sending a message<tspan dx="10" fill="#D2AC9A" font-size="14" font-weight="400">SMTP, port 2525</tspan></text>
+  <g font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="14">
+    <text x="32" y="78" fill="#FFEFE4" xml:space="preserve">220 localhost Mailsis SMTP</text>
+    <text x="32" y="100" fill="#FF6C2E" xml:space="preserve">EHLO client.local</text>
+    <text x="32" y="122" fill="#FFEFE4" xml:space="preserve">250-localhost greets you</text>
+    <text x="32" y="144" fill="#FFEFE4" xml:space="preserve">250-STARTTLS</text>
+    <text x="32" y="166" fill="#FFEFE4" xml:space="preserve">250 AUTH LOGIN</text>
+    <text x="32" y="188" fill="#FF6C2E" xml:space="preserve">MAIL FROM:&lt;sender@localhost&gt;</text>
+    <text x="32" y="210" fill="#FFEFE4" xml:space="preserve">250 OK</text>
+    <text x="32" y="232" fill="#FF6C2E" xml:space="preserve">RCPT TO:&lt;recipient@localhost&gt;</text>
+    <text x="32" y="254" fill="#FFEFE4" xml:space="preserve">250 OK</text>
+    <text x="32" y="276" fill="#FF6C2E" xml:space="preserve">DATA</text>
+    <text x="32" y="298" fill="#FFEFE4" xml:space="preserve">354 End data with &lt;CR&gt;&lt;LF&gt;.&lt;CR&gt;&lt;LF&gt;</text>
+    <text x="32" y="320" fill="#FF6C2E" xml:space="preserve">Subject: Hello from Mailsis</text>
+    <text x="32" y="342" fill="#FF6C2E" xml:space="preserve">From: sender@localhost</text>
+    <text x="32" y="364" fill="#FF6C2E" xml:space="preserve">To: recipient@localhost</text>
+    <text x="32" y="408" fill="#FF6C2E" xml:space="preserve">It works.</text>
+    <text x="32" y="430" fill="#FF6C2E" xml:space="preserve">.</text>
+    <text x="32" y="452" fill="#FFEFE4" xml:space="preserve">250 Message accepted</text>
+    <text x="32" y="474" fill="#FF6C2E" xml:space="preserve">QUIT</text>
+    <text x="32" y="496" fill="#FFEFE4" xml:space="preserve">221 Bye</text>
+  </g>
+  <text x="502" y="42" fill="#FFEFE4" font-size="17" font-weight="700" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif">Reading it back<tspan dx="10" fill="#D2AC9A" font-size="14" font-weight="400">IMAP, port 1430</tspan></text>
+  <g font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="14">
+    <text x="502" y="78" fill="#FFEFE4" xml:space="preserve">* OK Mailsis IMAP ready</text>
+    <text x="502" y="100" fill="#FF6C2E" xml:space="preserve">a1 LOGIN recipient@localhost password</text>
+    <text x="502" y="122" fill="#FFEFE4" xml:space="preserve">a1 OK LOGIN completed</text>
+    <text x="502" y="144" fill="#FF6C2E" xml:space="preserve">a2 SELECT INBOX</text>
+    <text x="502" y="166" fill="#FFEFE4" xml:space="preserve">* FLAGS (\Seen)</text>
+    <text x="502" y="188" fill="#FFEFE4" xml:space="preserve">* 1 EXISTS</text>
+    <text x="502" y="210" fill="#FFEFE4" xml:space="preserve">a2 OK SELECT completed</text>
+    <text x="502" y="232" fill="#FF6C2E" xml:space="preserve">a3 SEARCH ALL</text>
+    <text x="502" y="254" fill="#FFEFE4" xml:space="preserve">* SEARCH aaa4eb90...</text>
+    <text x="502" y="276" fill="#FFEFE4" xml:space="preserve">a3 OK SEARCH completed</text>
+    <text x="502" y="298" fill="#FF6C2E" xml:space="preserve">a4 FETCH aaa4eb90... (BODY[])</text>
+    <text x="502" y="320" fill="#FFEFE4" xml:space="preserve">* 1 FETCH (BODY[] {89}</text>
+    <text x="502" y="342" fill="#FFEFE4" xml:space="preserve">Subject: Hello from Mailsis</text>
+    <text x="502" y="364" fill="#FFEFE4" xml:space="preserve">From: sender@localhost</text>
+    <text x="502" y="386" fill="#FFEFE4" xml:space="preserve">To: recipient@localhost</text>
+    <text x="502" y="430" fill="#FFEFE4" xml:space="preserve">It works.)</text>
+    <text x="502" y="452" fill="#FFEFE4" xml:space="preserve">a4 OK FETCH completed</text>
+    <text x="502" y="474" fill="#FF6C2E" xml:space="preserve">a5 LOGOUT</text>
+    <text x="502" y="496" fill="#FFEFE4" xml:space="preserve">a5 OK LOGOUT completed</text>
+  </g>
+</svg>

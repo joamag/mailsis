@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-*
+* Added the Mailsis logo, a crab with an envelope for a body, shown in the README
 
 ### Changed
 
 * Raised the minimum supported Rust version to 1.89
+* Redesigned the README, with a sample session and a diagram of how emails are routed
 
 ### Fixed
 
