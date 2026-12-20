@@ -35,6 +35,10 @@ pub struct EmailMessage {
     /// HELO/EHLO domain presented by the connecting client (for SPF verification).
     pub helo_domain: Option<String>,
 
+    /// Value of the `Received` trace header that tells how the message was
+    /// received, prepended by the router when the message is routed.
+    pub received: Option<String>,
+
     /// Ordered list of MIME headers (case-preserved keys, trimmed values).
     headers: Vec<(String, String)>,
 
@@ -64,6 +68,7 @@ impl EmailMessage {
             original_raw: raw,
             client_ip: None,
             helo_domain: None,
+            received: None,
         }
     }
 
@@ -92,6 +97,7 @@ impl EmailMessage {
             original_raw: raw,
             client_ip: None,
             helo_domain: None,
+            received: None,
         };
         if !has_subject && !subject.is_empty() {
             msg.prepend_header("Subject", &subject);
@@ -209,6 +215,9 @@ pub struct IncomingMessage {
 
     /// HELO/EHLO domain presented by the connecting client.
     pub helo_domain: Option<String>,
+
+    /// Value of the `Received` trace header for this message.
+    pub received: Option<String>,
 }
 
 impl IncomingMessage {
@@ -217,6 +226,7 @@ impl IncomingMessage {
         let mut message = EmailMessage::new(self.from.clone(), rcpt.to_string(), self.raw.clone());
         message.client_ip = self.client_ip;
         message.helo_domain = self.helo_domain.clone();
+        message.received = self.received.clone();
         message
     }
 }
@@ -339,6 +349,7 @@ mod tests {
             raw: "Subject: Test\r\n\r\nBody".to_string(),
             client_ip: Some("127.0.0.1".parse().unwrap()),
             helo_domain: Some("mail.example.com".to_string()),
+            received: Some("from mail.example.com by localhost with ESMTPS".to_string()),
         };
 
         let message = incoming.to_email_message("rcpt@example.com");
@@ -348,6 +359,10 @@ mod tests {
         assert_eq!(message.raw(), "Subject: Test\r\n\r\nBody");
         assert_eq!(message.client_ip, Some("127.0.0.1".parse().unwrap()));
         assert_eq!(message.helo_domain, Some("mail.example.com".to_string()));
+        assert_eq!(
+            message.received.as_deref(),
+            Some("from mail.example.com by localhost with ESMTPS")
+        );
     }
 
     #[test]
@@ -358,6 +373,7 @@ mod tests {
             raw: "Hello".to_string(),
             client_ip: None,
             helo_domain: None,
+            received: None,
         };
 
         let message = incoming.to_email_message("rcpt@example.com");
@@ -367,6 +383,7 @@ mod tests {
         assert_eq!(message.raw(), "Hello");
         assert!(message.client_ip.is_none());
         assert!(message.helo_domain.is_none());
+        assert!(message.received.is_none());
     }
 
     #[test]
@@ -380,6 +397,7 @@ mod tests {
             raw: "Subject: Multi\r\n\r\nBody".to_string(),
             client_ip: Some("10.0.0.1".parse().unwrap()),
             helo_domain: Some("smtp.example.com".to_string()),
+            received: None,
         };
 
         let msg_alice = incoming.to_email_message("alice@example.com");
@@ -400,6 +418,7 @@ mod tests {
             raw: "Subject: Important Update\r\n\r\nBody content".to_string(),
             client_ip: None,
             helo_domain: None,
+            received: None,
         };
 
         let message = incoming.to_email_message("rcpt@example.com");
@@ -415,6 +434,7 @@ mod tests {
             raw: "Body".to_string(),
             client_ip: None,
             helo_domain: None,
+            received: None,
         };
 
         let msg1 = incoming.to_email_message("rcpt@example.com");
