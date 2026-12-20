@@ -1,18 +1,23 @@
-//! TOML configuration loading for the SMTP server.
+//! TOML configuration loading for the Mailsis servers.
 //!
-//! The server reads a single `config.toml` file at startup to determine
+//! The servers read a single `config.toml` file at startup to determine
 //! bind address, TLS certificates, credential sources, handler backends,
-//! and per-domain routing rules. [`load_config`] parses the file into
-//! a strongly-typed [`Config`] hierarchy.
+//! per-domain routing rules, and where the mailbox and its database live.
+//! [`load_config`] parses the file into a strongly-typed [`Config`] hierarchy.
 
 use std::{collections::HashMap, fs, path::Path};
 
 use serde::Deserialize;
 
-/// Top-level configuration for the Mailsis SMTP server.
+use crate::MessageKind;
+
+/// Top-level configuration for the Mailsis servers.
 #[derive(Debug, Deserialize)]
 pub struct Config {
     pub smtp: SmtpConfig,
+
+    #[serde(default)]
+    pub mailbox: MailboxConfig,
 }
 
 /// SMTP server configuration.
@@ -181,6 +186,47 @@ pub enum TransformerConfig {
     },
 }
 
+/// Mailbox configuration, shared by the IMAP and web servers.
+#[derive(Debug, Deserialize)]
+pub struct MailboxConfig {
+    /// Folder where the emails are stored, one folder per user.
+    #[serde(default = "default_mailbox_path")]
+    pub path: String,
+
+    /// URL of the database that holds folders, flags and the index.
+    #[serde(default = "default_database_url")]
+    pub database: String,
+
+    /// Rules that set the type of the emails from an address or domain,
+    /// taking precedence over the type guessed from their headers.
+    #[serde(default)]
+    pub types: Vec<TypeRuleConfig>,
+}
+
+impl Default for MailboxConfig {
+    fn default() -> Self {
+        Self {
+            path: default_mailbox_path(),
+            database: default_database_url(),
+            types: Vec::new(),
+        }
+    }
+}
+
+/// A rule that sets the type of the emails sent by an address or domain.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TypeRuleConfig {
+    /// Exact sender address match (e.g. "builds@ci.example.com").
+    pub address: Option<String>,
+
+    /// Sender domain match, supports wildcard prefix (e.g. "*.example.com").
+    pub domain: Option<String>,
+
+    /// The type given to the matching emails.
+    #[serde(rename = "type")]
+    pub kind: MessageKind,
+}
+
 /// Loads configuration from a TOML file.
 pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     let content = fs::read_to_string(path).map_err(ConfigError::Io)?;
@@ -233,6 +279,10 @@ fn default_credentials_file() -> String {
 
 fn default_mailbox_path() -> String {
     "mailbox".to_string()
+}
+
+fn default_database_url() -> String {
+    "sqlite://mailbox/mailsis.db?mode=rwc".to_string()
 }
 
 fn default_true() -> bool {
@@ -442,6 +492,57 @@ handler = "local"
         assert_eq!(config.smtp.tls.cert, "certs/server.cert.pem");
         assert_eq!(config.smtp.tls.key, "certs/server.key.pem");
         assert_eq!(config.smtp.auth.credentials_file, "passwords/example.txt");
+        assert_eq!(config.mailbox.path, "mailbox");
+        assert_eq!(
+            config.mailbox.database,
+            "sqlite://mailbox/mailsis.db?mode=rwc"
+        );
+        assert!(config.mailbox.types.is_empty());
+    }
+
+    #[test]
+    fn test_parse_mailbox_config() {
+        let toml = r#"
+[smtp]
+
+[mailbox]
+path = "my_mailbox"
+database = "postgres://mailsis@db/mailsis"
+
+[[mailbox.types]]
+address = "builds@ci.example.com"
+type = "alerts"
+
+[[mailbox.types]]
+domain = "*.shop.example.com"
+type = "receipts"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.mailbox.path, "my_mailbox");
+        assert_eq!(config.mailbox.database, "postgres://mailsis@db/mailsis");
+        assert_eq!(config.mailbox.types.len(), 2);
+        assert_eq!(
+            config.mailbox.types[0].address.as_deref(),
+            Some("builds@ci.example.com")
+        );
+        assert_eq!(config.mailbox.types[0].kind, MessageKind::Alerts);
+        assert_eq!(
+            config.mailbox.types[1].domain.as_deref(),
+            Some("*.shop.example.com")
+        );
+        assert_eq!(config.mailbox.types[1].kind, MessageKind::Receipts);
+    }
+
+    #[test]
+    fn test_parse_mailbox_config_invalid_type() {
+        let toml = r#"
+[smtp]
+
+[[mailbox.types]]
+domain = "example.com"
+type = "spam"
+"#;
+        assert!(toml::from_str::<Config>(toml).is_err());
     }
 
     #[test]
