@@ -1,11 +1,13 @@
-<h1 align="center">
+<div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/joamag/mailsis/master/res/logo-dark.svg" />
     <img src="https://raw.githubusercontent.com/joamag/mailsis/master/res/logo.svg" alt="Mailsis" width="420" />
   </picture>
-</h1>
 
-Simple (yet efficient) [SMTP](https://datatracker.ietf.org/doc/html/rfc5321) and [IMAP](https://datatracker.ietf.org/doc/html/rfc3501) server.
+  **Simple (yet efficient) [SMTP](https://datatracker.ietf.org/doc/html/rfc5321) and [IMAP](https://datatracker.ietf.org/doc/html/rfc3501) server 📬**
+</div>
+
+## Warning
 
 **Mailsis has been written for educational purposes and shouldn't be taken too seriously.** Use it at your own risk!
 
@@ -13,13 +15,72 @@ Simple (yet efficient) [SMTP](https://datatracker.ietf.org/doc/html/rfc5321) and
 
 Built on top of the powerful [Rust Programming Language](https://www.rust-lang.org/), Mailsis provides a safe and efficient implementation of the classic SMTP and IMAP protocols.
 
+A message goes in through one server and comes out through the other. This is a real session, with the client in orange and the message identifier shortened:
+
+<img src="https://raw.githubusercontent.com/joamag/mailsis/master/res/demo.svg" alt="A message sent over SMTP and read back over IMAP" width="760" />
+
 ### Features
 
 - Simple and efficient SMTP server
 - Powerful IMAP server
 - Authentication with [SASL](https://datatracker.ietf.org/doc/html/rfc4422)
+- Encrypted SMTP sessions with [STARTTLS](https://datatracker.ietf.org/doc/html/rfc3207)
 - Mailbox storage, with support for multiple users
 - File-system based, allowing for easy integration with existing systems
+- Routing of incoming emails by address or domain, to local storage or to a [Redis](https://redis.io) queue
+- Optional verification of SPF, DKIM and DMARC for incoming emails
+
+## Quick Start
+
+Clone the repository and run the SMTP server:
+
+```bash
+git clone https://github.com/joamag/mailsis.git
+cd mailsis
+cargo run -p mailsis-smtp
+```
+
+In a second terminal, run the IMAP server:
+
+```bash
+cargo run -p mailsis-imap
+```
+
+Then, from a third one, send an email with an attachment and read it back:
+
+```bash
+python smtp/examples/smtp_client.py
+python imap/examples/imap_client.py
+```
+
+| Server | Crate | Default address | Encryption | Commands |
+| --- | --- | --- | --- | --- |
+| SMTP | [mailsis-smtp](https://crates.io/crates/mailsis-smtp) | `127.0.0.1:2525` | `STARTTLS` | `EHLO`, `HELO`, `STARTTLS`, `AUTH LOGIN`, `MAIL`, `RCPT`, `DATA`, `RSET`, `QUIT` |
+| IMAP | [mailsis-imap](https://crates.io/crates/mailsis-imap) | `127.0.0.1:1430` | `None` | `CAPABILITY`, `LOGIN`, `LIST`, `SELECT`, `EXAMINE`, `STATUS`, `CREATE`, `SEARCH`, `FETCH`, `UID FETCH`, `NOOP`, `LOGOUT` |
+
+## How it works
+
+<img src="https://raw.githubusercontent.com/joamag/mailsis/master/res/routing.svg" alt="How Mailsis routes a message, from the SMTP server to a handler and back out through the IMAP server" width="820" />
+
+Every recipient of a message is matched against the routing rules, from the most to the least specific, and the first one that matches picks the handler. The message then goes through the transformers on its way to that handler, and whatever lands in the mailbox folder is served by the IMAP server. Recipients that match a `reject` handler are refused right away, before any content is sent.
+
+| Rule | Example | Matches |
+| --- | --- | --- |
+| Exact address | `address = "alerts@example.com"` | A single recipient |
+| Domain | `domain = "example.com"` | Every recipient of the domain |
+| Wildcard domain | `domain = "*.example.com"` | Every recipient of the domain and of its subdomains |
+| Catch-all | `domain = "*"` | Every recipient not matched above |
+
+| Handler | What it does | Cargo feature |
+| --- | --- | --- |
+| `file_storage` | Stores the message in the mailbox folder, with its metadata in SQLite | |
+| `redis` | Pushes the message to a Redis queue as a JSON object | `redis` |
+| `reject` | Refuses the recipient, with `550 Relay access denied` by default | |
+
+| Transformer | What it does | Cargo feature |
+| --- | --- | --- |
+| `message_id` | Ensures that the message has a `Message-ID` header | |
+| `email_auth` | Verifies SPF, DKIM and DMARC, and adds the `Authentication-Results` header | `email-auth` |
 
 ## SMTP Server
 
@@ -29,11 +90,15 @@ Run the SMTP server from the workspace root:
 cargo run -p mailsis-smtp
 ```
 
-Configuration is loaded from `config.toml` by default. To point to a different config file, set the `MAILSIS_CONFIG` environment variable before launching.
+Configuration is loaded from `config.toml` by default. See `config.example.toml` for every option, explained.
 
-By default, the server listens on `127.0.0.1:2525`. You can override the bind address with `HOST` and `PORT` environment variables.
-
-Authentication uses `passwords/example.txt`, and `smtp.auth_required` is `false` by default. Set it to `true` in the config to require credentials.
+| Setting | Default | Override | Meaning |
+| --- | --- | --- | --- |
+| Config file | `config.toml` | `MAILSIS_CONFIG` | Path to the configuration file |
+| `smtp.host` | `127.0.0.1` | `HOST` | Address to bind |
+| `smtp.port` | `2525` | `PORT` | Port to listen on |
+| `smtp.auth_required` | `false` | | Require credentials before sending, which a single routing rule can also ask for |
+| `smtp.auth.credentials_file` | `passwords/example.txt` | | Users allowed in, one `user:password` per line |
 
 ### Redis Routing
 
