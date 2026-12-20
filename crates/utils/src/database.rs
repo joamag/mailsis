@@ -153,6 +153,15 @@ const MIGRATIONS: &[Migration] = &[Migration {
                 created BIGINT NOT NULL, \
                 PRIMARY KEY (address))",
         ),
+        Statement::All(
+            "CREATE TABLE IF NOT EXISTS sessions (\
+                token VARCHAR(64) NOT NULL, \
+                address VARCHAR(255) NOT NULL, \
+                csrf VARCHAR(64) NOT NULL, \
+                created BIGINT NOT NULL, \
+                expires BIGINT NOT NULL, \
+                PRIMARY KEY (token))",
+        ),
     ],
 }];
 

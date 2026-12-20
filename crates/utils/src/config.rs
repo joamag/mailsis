@@ -18,6 +18,9 @@ pub struct Config {
 
     #[serde(default)]
     pub mailbox: MailboxConfig,
+
+    #[serde(default)]
+    pub web: WebConfig,
 }
 
 /// SMTP server configuration.
@@ -213,6 +216,35 @@ impl Default for MailboxConfig {
     }
 }
 
+/// Web server configuration.
+#[derive(Debug, Deserialize)]
+pub struct WebConfig {
+    #[serde(default = "default_host")]
+    pub host: String,
+
+    #[serde(default = "default_web_port")]
+    pub port: u16,
+
+    /// Folder with the built interface, served as static files.
+    #[serde(default = "default_web_ui")]
+    pub ui: String,
+
+    /// Certificate and key to serve HTTPS, plain HTTP when absent.
+    #[serde(default)]
+    pub tls: Option<TlsConfig>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            host: default_host(),
+            port: default_web_port(),
+            ui: default_web_ui(),
+            tls: None,
+        }
+    }
+}
+
 /// A rule that sets the type of the emails sent by an address or domain.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TypeRuleConfig {
@@ -263,6 +295,14 @@ fn default_hostname() -> String {
 
 fn default_port() -> u16 {
     2525
+}
+
+fn default_web_port() -> u16 {
+    8080
+}
+
+fn default_web_ui() -> String {
+    "web/ui/dist".to_string()
 }
 
 fn default_cert() -> String {
@@ -498,6 +538,10 @@ handler = "local"
             "sqlite://mailbox/mailsis.db?mode=rwc"
         );
         assert!(config.mailbox.types.is_empty());
+        assert_eq!(config.web.host, "127.0.0.1");
+        assert_eq!(config.web.port, 8080);
+        assert_eq!(config.web.ui, "web/ui/dist");
+        assert!(config.web.tls.is_none());
     }
 
     #[test]
@@ -531,6 +575,28 @@ type = "receipts"
             Some("*.shop.example.com")
         );
         assert_eq!(config.mailbox.types[1].kind, MessageKind::Receipts);
+    }
+
+    #[test]
+    fn test_parse_web_config() {
+        let toml = r#"
+[smtp]
+
+[web]
+host = "0.0.0.0"
+port = 8443
+ui = "/srv/mailsis/ui"
+
+[web.tls]
+cert = "my/cert.pem"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.web.host, "0.0.0.0");
+        assert_eq!(config.web.port, 8443);
+        assert_eq!(config.web.ui, "/srv/mailsis/ui");
+        let tls = config.web.tls.unwrap();
+        assert_eq!(tls.cert, "my/cert.pem");
+        assert_eq!(tls.key, "certs/server.key.pem");
     }
 
     #[test]

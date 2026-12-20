@@ -50,6 +50,20 @@ impl From<io::Error> for StorageError {
     }
 }
 
+/// Returns the name under which the emails of a user are stored, with
+/// every character that is not an ASCII letter or digit replaced by `_`,
+/// so that `nora@example.com` is stored as `nora_example_com`.
+///
+/// # Examples
+///
+/// ```rust
+/// assert_eq!(mailsis_utils::safe_user("nora@example.com"), "nora_example_com");
+/// assert_eq!(mailsis_utils::safe_user("../etc"), "___etc");
+/// ```
+pub fn safe_user(user: &str) -> String {
+    user.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+}
+
 /// Trait for storage engines.
 ///
 /// Implementations of this trait provide different storage backends,
@@ -129,8 +143,7 @@ impl FileStorageEngine {
 
     /// Returns the path to a user's mailbox directory.
     fn user_path(&self, user: &str) -> PathBuf {
-        let safe_user = user.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-        self.base_path.join(safe_user)
+        self.base_path.join(safe_user(user))
     }
 
     /// Returns the path to a specific message file.
@@ -280,7 +293,7 @@ impl MemoryStorageEngine {
 
     /// Normalizes a user identifier to a safe key.
     fn safe_user(user: &str) -> String {
-        user.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        safe_user(user)
     }
 }
 
@@ -442,6 +455,14 @@ mod tests {
             StorageError::EngineError("test".to_string()).to_string(),
             "Storage error: test"
         );
+    }
+
+    #[test]
+    fn test_safe_user() {
+        assert_eq!(safe_user("nora@example.com"), "nora_example_com");
+        assert_eq!(safe_user("user+tag@example.com"), "user_tag_example_com");
+        assert_eq!(safe_user("../../etc/passwd"), "______etc_passwd");
+        assert_eq!(safe_user(""), "");
     }
 
     // MemoryStorageEngine tests
