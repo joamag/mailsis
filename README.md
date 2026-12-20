@@ -1,4 +1,9 @@
-# Mailsis
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/joamag/mailsis/master/res/logo-dark.svg" />
+    <img src="https://raw.githubusercontent.com/joamag/mailsis/master/res/logo.svg" alt="Mailsis" width="420" />
+  </picture>
+</h1>
 
 Simple (yet efficient) [SMTP](https://datatracker.ietf.org/doc/html/rfc5321) and [IMAP](https://datatracker.ietf.org/doc/html/rfc3501) server.
 
