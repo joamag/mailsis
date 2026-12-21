@@ -147,6 +147,17 @@ const MIGRATIONS: &[Migration] = &[Migration {
         Statement::Index("messages_thread", "messages", "account, thread"),
         Statement::Index("messages_message_id", "messages", "account, message_id"),
         Statement::Index("messages_from", "messages", "account, from_address"),
+        // Lists, pages and counts are read from these alone, never from the rows
+        Statement::Index(
+            "messages_list",
+            "messages",
+            "account, folder, thread, message_date",
+        ),
+        Statement::Index(
+            "messages_unread",
+            "messages",
+            "account, seen, folder, kind, thread",
+        ),
         Statement::All(
             "CREATE TABLE IF NOT EXISTS profiles (\
                 address VARCHAR(255) NOT NULL, \
@@ -494,6 +505,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(row.try_get::<i64, _>(0).unwrap(), 0);
+
+        // Ensure that lists and counts have the indexes they are read from
+        let rows = sqlx::query(
+            "SELECT name FROM sqlite_master WHERE type = 'index' \
+             AND name IN ('messages_list', 'messages_unread', 'messages_from') ORDER BY name",
+        )
+        .fetch_all(database.pool())
+        .await
+        .unwrap();
+        let names: Vec<String> = rows.iter().map(|row| row.try_get(0).unwrap()).collect();
+        assert_eq!(
+            names,
+            vec!["messages_from", "messages_list", "messages_unread"]
+        );
     }
 
     #[tokio::test]
