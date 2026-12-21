@@ -2,40 +2,27 @@
 //!
 //! There is one draft at a time, saved as it is typed, so that it survives
 //! closing the browser and follows the user to another device. Files are
-//! uploaded as they are attached, and kept apart from the mailbox until the
-//! email that carries them is sent, or for a day at most.
-
-use std::path::{Path, PathBuf};
+//! uploaded as they are attached, as the body of a request each.
 
 use axum::{
     body::Bytes,
-    extract::{Path as UrlPath, Query, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap},
     Json,
 };
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use uuid::Uuid;
 
 use crate::{
+    actions::session::Session,
     app::{ApiError, SharedState},
-    auth::Session,
     data::Upload,
+    services::uploads::{self, remove_upload},
 };
 
 /// Most bytes of a draft, as JSON.
 const DRAFT_LENGTH: usize = 1024 * 1024;
-
-/// Most bytes of a file attached to an email.
-pub const UPLOAD_LIMIT: usize = 25 * 1024 * 1024;
-
-/// How long a file is kept when no email carries it, in milliseconds.
-const UPLOAD_AGE: i64 = 24 * 60 * 60 * 1000;
-
-/// Folder of the mailbox where uploaded files wait, which no user folder
-/// can be named, as their names never start with a dot.
-const UPLOADS: &str = ".uploads";
 
 /// Returns the draft of the user, or `null` when there is none.
 pub async fn draft(
@@ -82,55 +69,6 @@ pub struct UploadParams {
     pub name: String,
 }
 
-/// Returns where an uploaded file is kept.
-fn upload_path(root: &Path, id: &str) -> PathBuf {
-    root.join(UPLOADS).join(id)
-}
-
-/// Keeps a name to its last part, with no character that could break out
-/// of a header, and at most 255 characters.
-pub fn clean_name(name: &str) -> String {
-    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let clean: String = last
-        .chars()
-        .filter(|char| !char.is_control())
-        .take(255)
-        .collect();
-    let clean = clean.trim();
-    if clean.is_empty() || clean == "." || clean == ".." {
-        "file".to_string()
-    } else {
-        clean.to_string()
-    }
-}
-
-/// Keeps a content type to its type and subtype, made of the characters a
-/// token can have, or takes it for bytes of no known type.
-pub fn clean_type(content_type: Option<&str>) -> String {
-    let value = content_type
-        .unwrap_or_default()
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    let valid = value.split_once('/').is_some_and(|(main, sub)| {
-        let token = |part: &str| {
-            !part.is_empty()
-                && part.len() <= 64
-                && part
-                    .chars()
-                    .all(|char| char.is_ascii_alphanumeric() || "!#$&-^_.+".contains(char))
-        };
-        token(main) && token(sub)
-    });
-    if valid {
-        value
-    } else {
-        "application/octet-stream".to_string()
-    }
-}
-
 /// Uploads a file to attach to the draft, as the body of the request.
 pub async fn upload(
     State(state): State<SharedState>,
@@ -139,34 +77,11 @@ pub async fn upload(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Upload>, ApiError> {
-    if body.len() > UPLOAD_LIMIT {
-        return Err(ApiError::BadRequest("size"));
-    }
-    forget_old_uploads(&state).await?;
-    let upload = Upload {
-        id: Uuid::new_v4().to_string(),
-        name: clean_name(&params.name),
-        content_type: clean_type(
-            headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok()),
-        ),
-        size: body.len() as i64,
-    };
-    let path = upload_path(&state.root, &upload.id);
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|error| ApiError::Internal(error.to_string()))?;
-    }
-    tokio::fs::write(&path, &body)
-        .await
-        .map_err(|error| ApiError::Internal(error.to_string()))?;
-    state
-        .data
-        .uploads
-        .create(&session.address, &upload, Utc::now().timestamp_millis())
-        .await?;
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    let upload =
+        uploads::store(&state, &session.address, &params.name, content_type, &body).await?;
     Ok(Json(upload))
 }
 
@@ -174,7 +89,7 @@ pub async fn upload(
 pub async fn drop_upload(
     State(state): State<SharedState>,
     session: Session,
-    UrlPath(id): UrlPath<String>,
+    Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let upload = state
         .data
@@ -186,43 +101,17 @@ pub async fn drop_upload(
     Ok(Json(json!({})))
 }
 
-/// Reads the bytes of an uploaded file.
-pub async fn read_upload(state: &SharedState, id: &str) -> Result<Vec<u8>, ApiError> {
-    tokio::fs::read(upload_path(&state.root, id))
-        .await
-        .map_err(|error| ApiError::Internal(error.to_string()))
-}
-
-/// Removes an uploaded file and its record.
-pub async fn remove_upload(state: &SharedState, id: &str) -> Result<(), ApiError> {
-    state.data.uploads.delete(id).await?;
-    match tokio::fs::remove_file(upload_path(&state.root, id)).await {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(ApiError::Internal(error.to_string())),
-    }
-}
-
-/// Removes the files that waited longer than a day without being sent.
-async fn forget_old_uploads(state: &SharedState) -> Result<(), ApiError> {
-    let old = state
-        .data
-        .uploads
-        .older_than(Utc::now().timestamp_millis() - UPLOAD_AGE)
-        .await?;
-    for id in old {
-        remove_upload(state, &id).await?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use axum::http::{Method, StatusCode};
     use serde_json::json;
 
     use super::*;
-    use crate::{app::tests::TestApp, auth::CSRF_HEADER};
+    use crate::{
+        actions::session::CSRF_HEADER,
+        app::tests::TestApp,
+        services::uploads::{read_upload, UPLOAD_LIMIT},
+    };
 
     #[tokio::test]
     async fn test_draft() {
@@ -284,29 +173,6 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert_eq!(body, "{\"error\":\"draft\"}");
         }
-    }
-
-    #[test]
-    fn test_clean_name() {
-        assert_eq!(clean_name("contract.pdf"), "contract.pdf");
-        assert_eq!(clean_name("../../etc/passwd"), "passwd");
-        assert_eq!(clean_name("C:\\Users\\nora\\photo.jpg"), "photo.jpg");
-        assert_eq!(clean_name("a\r\nBcc: x.txt"), "aBcc: x.txt");
-        assert_eq!(clean_name(".."), "file");
-        assert_eq!(clean_name("   "), "file");
-        assert_eq!(clean_name(&"a".repeat(400)).len(), 255);
-    }
-
-    #[test]
-    fn test_clean_type() {
-        assert_eq!(clean_type(Some("image/PNG")), "image/png");
-        assert_eq!(clean_type(Some("text/plain; charset=utf-8")), "text/plain");
-        assert_eq!(
-            clean_type(Some("text/html\r\nX: y")),
-            "application/octet-stream"
-        );
-        assert_eq!(clean_type(Some("nonsense")), "application/octet-stream");
-        assert_eq!(clean_type(None), "application/octet-stream");
     }
 
     #[tokio::test]
@@ -397,43 +263,5 @@ mod tests {
             )
             .await;
         assert!(status == StatusCode::BAD_REQUEST || status == StatusCode::PAYLOAD_TOO_LARGE);
-    }
-
-    #[tokio::test]
-    async fn test_forget_old_uploads() {
-        let app = TestApp::new().await;
-        let (cookie, csrf) = app.sign_in("nora@example.com", "secret").await;
-        let headers = [("Cookie", cookie.as_str()), (CSRF_HEADER, csrf.as_str())];
-        let (_, _, body) = app
-            .request_bytes(
-                Method::POST,
-                "/api/uploads?name=old.txt",
-                &headers,
-                b"old".to_vec(),
-            )
-            .await;
-        let old: Value = serde_json::from_str(&body).unwrap();
-        sqlx::query("UPDATE uploads SET created = 0")
-            .execute(app.state.mailbox.database().pool())
-            .await
-            .unwrap();
-
-        // Another upload sweeps the files that waited too long
-        app.request_bytes(
-            Method::POST,
-            "/api/uploads?name=new.txt",
-            &headers,
-            b"new".to_vec(),
-        )
-        .await;
-        let id = old["id"].as_str().unwrap();
-        assert!(app
-            .state
-            .data
-            .uploads
-            .find("nora@example.com", id)
-            .await
-            .unwrap()
-            .is_none());
     }
 }

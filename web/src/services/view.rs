@@ -21,7 +21,7 @@ use mail_parser::{Message, MessageParser, MimeHeaders};
 use mailsis_utils::{MessageEntry, ROUTE_HEADER};
 use serde::Serialize;
 
-use crate::delivery::DeliveryView;
+use crate::services::delivery::DeliveryView;
 
 /// Most bytes of text sent for an email, the rest is cut.
 const TEXT_LENGTH: usize = 1024 * 1024;

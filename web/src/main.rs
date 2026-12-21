@@ -5,15 +5,11 @@
 //! when `[web.tls]` is set, and plain HTTP otherwise, which is meant for a
 //! local machine or for a proxy that adds HTTPS in front.
 
+mod actions;
 mod app;
-mod auth;
-mod compose;
 mod data;
-mod delivery;
-mod events;
-mod mail;
-mod send;
-mod view;
+mod routes;
+mod services;
 
 use std::{collections::HashSet, error::Error, net::SocketAddr, path::PathBuf, sync::Arc};
 
@@ -34,12 +30,15 @@ use tower::ServiceExt;
 use tracing::{error, info, warn};
 
 use crate::{
-    app::{app, AppState},
-    auth::Throttle,
+    app::AppState,
     data::Data,
-    delivery::{opportunistic_tls, spawn_delivery, Delivery},
-    events::Events,
-    send::{spawn_outbox, Sending, Signer},
+    routes::routes,
+    services::{
+        auth::Throttle,
+        delivery::{opportunistic_tls, spawn_delivery, Delivery},
+        events::{watch, Events},
+        send::{spawn_outbox, Sending, Signer},
+    },
 };
 
 /// The main entry point of the Mailsis web server.
@@ -172,7 +171,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Watch the mailbox for new email, keeping the watcher alive for as
     // long as the server runs
-    let _watcher = events::watch(state.clone(), mailbox_path).map_err(|error| {
+    let _watcher = watch(state.clone(), mailbox_path).map_err(|error| {
         error!(error = %error, "Failed to watch the mailbox");
         error
     })?;
@@ -195,7 +194,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "The interface is not built, run npm run build in web/ui"
         );
     }
-    let router = app(state, &ui);
+    let router = routes(state, &ui);
 
     let Some(tls) = &config.web.tls else {
         let local = listener

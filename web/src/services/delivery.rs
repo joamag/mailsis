@@ -544,7 +544,6 @@ pub fn spawn_delivery(state: SharedState) {
 pub mod tests {
     use std::sync::Mutex;
 
-    use axum::http::{Method, StatusCode};
     use mailsis_utils::load_tls_server_config;
     use serde_json::json;
     use sqlx::Row;
@@ -552,7 +551,10 @@ pub mod tests {
     use tokio_rustls::TlsAcceptor;
 
     use super::*;
-    use crate::{app::tests::TestApp, auth::CSRF_HEADER, send::release_due};
+    use crate::{
+        app::tests::TestApp,
+        services::send::{hold, release_due, Outgoing},
+    };
 
     /// How a stand-in server answers.
     #[derive(Clone)]
@@ -687,19 +689,6 @@ pub mod tests {
             starttls,
             rcpt: "250 OK",
         }
-    }
-
-    #[test]
-    fn test_delivery_state() {
-        for state in [
-            DeliveryState::Sending,
-            DeliveryState::Delivered,
-            DeliveryState::Retrying,
-            DeliveryState::Failed,
-        ] {
-            assert_eq!(DeliveryState::parse(state.as_str()), state);
-        }
-        assert_eq!(DeliveryState::parse("unknown"), DeliveryState::Sending);
     }
 
     #[test]
@@ -939,16 +928,13 @@ pub mod tests {
                 .insert("northpier.example".to_string(), format!("127.0.0.1:{port}"));
         })
         .await;
-        let (cookie, csrf) = app.sign_in("nora@example.com", "secret").await;
-        let (status, _, body) = app
-            .request(
-                Method::POST,
-                "/api/send",
-                &[("Cookie", cookie.as_str()), (CSRF_HEADER, csrf.as_str())],
-                Some(json!({ "to": ["Tomás Reis <tomas@northpier.example>"], "subject": "Hi", "body": "Hello" })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        let outgoing: Outgoing = serde_json::from_value(
+            json!({ "to": ["Tomás Reis <tomas@northpier.example>"], "subject": "Hi", "body": "Hello" }),
+        )
+        .unwrap();
+        hold(&app.state, "nora@example.com", &outgoing)
+            .await
+            .unwrap();
         release_due(&app.state).await.unwrap();
         (app, received)
     }

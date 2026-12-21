@@ -19,11 +19,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
+    actions::session::Session,
     app::{ApiError, SharedState},
-    auth::Session,
     data::DeliveryState,
-    delivery::{deliveries_of, summary},
-    view::{clean_html, content_type, disposition, parse, MessageView},
+    services::{
+        delivery::{deliveries_of, summary},
+        view::{clean_html, content_type, disposition, parse, MessageView},
+    },
 };
 
 /// Longest search accepted, in characters.
@@ -504,7 +506,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::{app::tests::TestApp, auth::CSRF_HEADER};
+    use crate::{actions::session::CSRF_HEADER, app::tests::TestApp};
 
     const NORA: &str = "nora@example.com";
 

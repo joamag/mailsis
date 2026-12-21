@@ -8,16 +8,11 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    convert::Infallible,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use axum::{
-    extract::State,
-    response::sse::{Event, KeepAlive, Sse},
-};
 use mailsis_utils::{safe_user, MailboxError};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
@@ -25,13 +20,9 @@ use tokio::{
     sync::{broadcast, mpsc},
     time::{interval, sleep},
 };
-use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
 use tracing::{debug, warn};
 
-use crate::{
-    app::{ApiError, AppState, SharedState},
-    auth::Session,
-};
+use crate::app::{ApiError, AppState, SharedState};
 
 /// Time to gather the changes that come together before syncing.
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -135,19 +126,6 @@ impl Events {
     }
 }
 
-/// Streams the events of the mailbox of the signed-in user.
-pub async fn events(
-    State(state): State<SharedState>,
-    session: Session,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let receiver = state.events.subscribe(&session.address);
-    let stream = BroadcastStream::new(receiver).filter_map(|event| {
-        let event = event.ok()?;
-        Event::default().event("mail").json_data(event).ok().map(Ok)
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
-}
-
 /// Returns the folder of the user whose email changed at `path`, under the
 /// mailbox folder `root`, for `.eml` files only.
 fn user_folder(root: &Path, path: &Path) -> Option<String> {
@@ -214,7 +192,6 @@ pub fn watch(state: SharedState, root: PathBuf) -> notify::Result<RecommendedWat
 
 #[cfg(test)]
 mod tests {
-    use axum::http::StatusCode;
     use tokio::time::timeout;
 
     use super::*;
@@ -316,40 +293,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(entries.len(), 20);
-    }
-
-    #[tokio::test]
-    async fn test_events() {
-        let app = TestApp::new().await;
-        let (cookie, _) = app.sign_in("nora@example.com", "secret").await;
-        let request = axum::http::Request::builder()
-            .uri("/api/events")
-            .header("Cookie", &cookie)
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let response = tower::ServiceExt::oneshot(app.router.clone(), request)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()["content-type"], "text/event-stream");
-
-        app.store("nora@example.com", "new", "Subject: New\r\n\r\nHello")
-            .await;
-        app.state
-            .events
-            .sync(&app.state, "nora@example.com")
-            .await
-            .unwrap();
-        let mut body = response.into_body().into_data_stream();
-        let chunk = timeout(Duration::from_secs(5), body.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&chunk),
-            "event: mail\ndata: {\"added\":[\"new\"],\"removed\":[]}\n\n"
-        );
     }
 
     #[test]

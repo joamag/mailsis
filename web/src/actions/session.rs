@@ -1,21 +1,13 @@
-//! Signing in, sessions and the protections around them.
+//! The session of the user: signing in and out, and the cookie and the
+//! CSRF token that every request is checked by.
 //!
-//! Users sign in with the same address and password as in SMTP and IMAP,
-//! checked by the [`AuthEngine`]. A session is a random token kept in a
-//! cookie that scripts can't read, and stored in the database only as its
-//! SHA-256, so that a copy of the database gives no session away.
-//!
-//! Every request that changes something must also carry the CSRF token of
-//! its session in a header, which a form on another site can't set, and the
-//! sign-in only takes JSON, which another site can't send without asking.
-//! Failed sign-ins are counted by address and by client, to slow down
-//! anyone guessing passwords.
+//! The token of a session is kept in a cookie that scripts can't read and
+//! other sites can't send. Every request that changes something must also
+//! carry the CSRF token of its session in a header, which a form on another
+//! site can't set, and the sign-in only takes JSON, which another site
+//! can't send without asking.
 
-use std::{
-    collections::HashMap,
-    net::{IpAddr, SocketAddr},
-    sync::Mutex,
-};
+use std::net::{IpAddr, SocketAddr};
 
 use axum::{
     extract::{ConnectInfo, FromRequestParts, State},
@@ -23,16 +15,11 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use chrono::Utc;
-use mailsis_utils::AuthEngine;
-use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use tracing::{info, warn};
 
 use crate::{
     app::{ApiError, SharedState},
-    data::SessionRecord,
+    services::auth::{self, constant_eq, profile_name, SESSION_DAYS},
 };
 
 /// Name of the cookie that holds the session token.
@@ -40,28 +27,6 @@ pub const COOKIE: &str = "mailsis_session";
 
 /// Header that carries the CSRF token of the session.
 pub const CSRF_HEADER: &str = "x-mailsis-csrf";
-
-/// Days a session lasts after signing in.
-const SESSION_DAYS: i64 = 30;
-
-/// Window in which failed sign-ins are counted, in milliseconds.
-const THROTTLE_WINDOW: i64 = 15 * 60 * 1000;
-
-/// Failed sign-ins allowed for an address in a window.
-const ADDRESS_FAILURES: u32 = 5;
-
-/// Failed sign-ins allowed for a client in a window, higher than for an
-/// address, as many people may share the address of a proxy.
-const CLIENT_FAILURES: u32 = 50;
-
-/// Most addresses and clients whose failures are remembered at once.
-const THROTTLE_ENTRIES: usize = 10_000;
-
-/// Longest address accepted, as in RFC 5321.
-const ADDRESS_LENGTH: usize = 254;
-
-/// Longest password accepted.
-const PASSWORD_LENGTH: usize = 1024;
 
 /// A signed-in user, taken from the session cookie of a request.
 ///
@@ -85,21 +50,11 @@ impl FromRequestParts<SharedState> for Session {
         state: &SharedState,
     ) -> Result<Self, Self::Rejection> {
         let token = cookie(&parts.headers, COOKIE).ok_or(ApiError::Unauthorized)?;
-        let token = digest(&token);
-        let record = state
-            .data
-            .sessions
-            .find(&token)
-            .await?
-            .ok_or(ApiError::Unauthorized)?;
-        if record.expires <= Utc::now().timestamp_millis() {
-            state.data.sessions.delete(&token).await?;
-            return Err(ApiError::Unauthorized);
-        }
+        let record = auth::session_of(state, &token).await?;
         let session = Session {
             address: record.address,
             csrf: record.csrf,
-            token,
+            token: record.token,
         };
         if !matches!(parts.method, Method::GET | Method::HEAD) {
             let header = parts
@@ -135,59 +90,6 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     }
 }
 
-/// Counts failed sign-ins in a window of time, by key.
-#[derive(Debug, Default)]
-pub struct Throttle {
-    /// Key to the number of failures and the start of their window.
-    failures: Mutex<HashMap<String, (u32, i64)>>,
-}
-
-impl Throttle {
-    /// Tells whether `key` may try again, having failed less than `limit`
-    /// times in the current window.
-    pub fn allowed(&self, key: &str, limit: u32, now: i64) -> bool {
-        let failures = self.failures.lock().unwrap();
-        match failures.get(key) {
-            Some((count, start)) if now - start < THROTTLE_WINDOW => *count < limit,
-            _ => true,
-        }
-    }
-
-    /// Records a failure of `key`, forgetting the oldest keys when too
-    /// many are remembered.
-    pub fn fail(&self, key: &str, now: i64) {
-        let mut failures = self.failures.lock().unwrap();
-        if failures.len() >= THROTTLE_ENTRIES && !failures.contains_key(key) {
-            failures.retain(|_, (_, start)| now - *start < THROTTLE_WINDOW);
-            if failures.len() >= THROTTLE_ENTRIES {
-                if let Some(oldest) = failures
-                    .iter()
-                    .min_by_key(|(_, (_, start))| *start)
-                    .map(|(key, _)| key.clone())
-                {
-                    failures.remove(&oldest);
-                }
-            }
-        }
-        let entry = failures.entry(key.to_string()).or_insert((0, now));
-        if now - entry.1 >= THROTTLE_WINDOW {
-            *entry = (0, now);
-        }
-        entry.0 += 1;
-    }
-
-    /// Forgets the failures of `key`.
-    pub fn clear(&self, key: &str) {
-        self.failures.lock().unwrap().remove(key);
-    }
-
-    /// Returns how many keys are remembered.
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.failures.lock().unwrap().len()
-    }
-}
-
 /// What the browser sends to sign in.
 #[derive(Debug, Deserialize)]
 pub struct SignIn {
@@ -209,65 +111,14 @@ pub async fn sign_in(
     ClientIp(client): ClientIp,
     Json(body): Json<SignIn>,
 ) -> Result<Response, ApiError> {
-    let address = body.address.trim();
-    if address.len() > ADDRESS_LENGTH
-        || address.chars().any(char::is_whitespace)
-        || !address
-            .split_once('@')
-            .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
-    {
-        return Err(ApiError::BadRequest("address"));
-    }
-    if body.password.is_empty() || body.password.len() > PASSWORD_LENGTH {
-        return Err(ApiError::BadRequest("password"));
-    }
-
-    let now = Utc::now().timestamp_millis();
-    let address_key = format!("address:{}", address.to_lowercase());
-    let client_key = client.map(|client| format!("client:{client}"));
-    let throttled = !state.throttle.allowed(&address_key, ADDRESS_FAILURES, now)
-        || client_key
-            .as_ref()
-            .is_some_and(|key| !state.throttle.allowed(key, CLIENT_FAILURES, now));
-    if throttled {
-        warn!(address = %address, "Sign-in throttled");
-        return Err(ApiError::TooManyRequests);
-    }
-    if state.auth.authenticate(address, &body.password).is_err() {
-        warn!(address = %address, "Sign-in failed");
-        state.throttle.fail(&address_key, now);
-        if let Some(key) = &client_key {
-            state.throttle.fail(key, now);
-        }
-        return Err(ApiError::BadRequest("wrong"));
-    }
-    state.throttle.clear(&address_key);
-
-    let token = random_token();
-    let csrf = random_token();
-    let expires = now + SESSION_DAYS * 24 * 60 * 60 * 1000;
-    state.data.sessions.delete_expired(now).await?;
-    state
-        .data
-        .sessions
-        .create(&SessionRecord {
-            token: digest(&token),
-            address: address.to_string(),
-            csrf: csrf.clone(),
-            created: now,
-            expires,
-        })
-        .await?;
-
-    let name = profile_name(&state, address).await?;
-    info!(address = %address, "Signed in");
-    let cookie = session_cookie(&token, SESSION_DAYS * 24 * 60 * 60, state.secure);
+    let signed = auth::sign_in(&state, &body.address, &body.password, client).await?;
+    let cookie = session_cookie(&signed.token, SESSION_DAYS * 24 * 60 * 60, state.secure);
     Ok((
         [(header::SET_COOKIE, cookie)],
         Json(SessionView {
-            address: address.to_string(),
-            name,
-            csrf,
+            address: signed.address,
+            name: signed.name,
+            csrf: signed.csrf,
         }),
     )
         .into_response())
@@ -291,55 +142,9 @@ pub async fn sign_out(
     State(state): State<SharedState>,
     session: Session,
 ) -> Result<Response, ApiError> {
-    state.data.sessions.delete(&session.token).await?;
-    info!(address = %session.address, "Signed out");
+    auth::sign_out(&state, &session.address, &session.token).await?;
     let cookie = session_cookie("", 0, state.secure);
     Ok(([(header::SET_COOKIE, cookie)], Json(serde_json::json!({}))).into_response())
-}
-
-/// Returns the name of a user, creating their profile on first use with
-/// a name made from their address.
-pub async fn profile_name(state: &SharedState, address: &str) -> Result<String, ApiError> {
-    let profiles = &state.data.profiles;
-    if let Some(name) = profiles.name(address).await? {
-        return Ok(name);
-    }
-    let name = name_from_address(address);
-    let created = profiles
-        .create(address, &name, Utc::now().timestamp_millis())
-        .await;
-
-    // Another request may have created the profile at the same time
-    if created.is_err() {
-        if let Some(name) = profiles.name(address).await? {
-            return Ok(name);
-        }
-        created?;
-    }
-    Ok(name)
-}
-
-/// Makes a name from the local part of an address, so that
-/// `nora.vale@example.com` is `Nora Vale`.
-pub fn name_from_address(address: &str) -> String {
-    let local = address.split('@').next().unwrap_or_default();
-    let name = local
-        .split(['.', '_', '-', '+'])
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    if name.is_empty() {
-        address.to_string()
-    } else {
-        name
-    }
 }
 
 /// Builds the session cookie, which scripts can't read and other sites
@@ -365,41 +170,18 @@ pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Returns 32 random bytes from the operating system, as hexadecimal.
-fn random_token() -> String {
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    hex(&bytes)
-}
-
-/// Returns the SHA-256 of a value, as hexadecimal.
-fn digest(value: &str) -> String {
-    hex(&Sha256::digest(value.as_bytes()))
-}
-
-/// Encodes bytes as lowercase hexadecimal.
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Compares two values in a time that doesn't tell where they differ.
-fn constant_eq(first: &[u8], second: &[u8]) -> bool {
-    first.len() == second.len()
-        && first
-            .iter()
-            .zip(second)
-            .fold(0, |result, (a, b)| result | (a ^ b))
-            == 0
-}
-
 #[cfg(test)]
 mod tests {
     use axum::http::{Method, StatusCode};
+    use chrono::Utc;
     use serde_json::json;
     use sqlx::Row;
 
     use super::*;
-    use crate::app::tests::TestApp;
+    use crate::{
+        app::tests::TestApp,
+        services::auth::{digest, ADDRESS_FAILURES, CLIENT_FAILURES},
+    };
 
     #[tokio::test]
     async fn test_session_extractor() {
@@ -441,7 +223,6 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
-
     #[tokio::test]
     async fn test_session_extractor_expired() {
         let app = TestApp::new().await;
@@ -463,48 +244,6 @@ mod tests {
             .unwrap();
         assert_eq!(row.try_get::<i64, _>(0).unwrap(), 0);
     }
-
-    #[test]
-    fn test_throttle() {
-        let throttle = Throttle::default();
-        for _ in 0..3 {
-            assert!(throttle.allowed("a", 3, 1000));
-            throttle.fail("a", 1000);
-        }
-        assert!(!throttle.allowed("a", 3, 1000));
-        assert!(throttle.allowed("b", 3, 1000));
-
-        // The window passes, and the count starts again
-        assert!(throttle.allowed("a", 3, 1000 + THROTTLE_WINDOW));
-        throttle.fail("a", 1000 + THROTTLE_WINDOW);
-        assert!(throttle.allowed("a", 3, 1000 + THROTTLE_WINDOW));
-
-        throttle.fail("a", 1000 + THROTTLE_WINDOW);
-        throttle.fail("a", 1000 + THROTTLE_WINDOW);
-        assert!(!throttle.allowed("a", 3, 1000 + THROTTLE_WINDOW));
-        throttle.clear("a");
-        assert!(throttle.allowed("a", 3, 1000 + THROTTLE_WINDOW));
-    }
-
-    #[test]
-    fn test_throttle_bounded() {
-        let throttle = Throttle::default();
-        for index in 0..THROTTLE_ENTRIES {
-            throttle.fail(&index.to_string(), index as i64);
-        }
-        assert_eq!(throttle.len(), THROTTLE_ENTRIES);
-
-        // The oldest key is forgotten for a new one
-        throttle.fail("new", THROTTLE_ENTRIES as i64);
-        assert_eq!(throttle.len(), THROTTLE_ENTRIES);
-        assert!(throttle.allowed("0", 1, THROTTLE_ENTRIES as i64));
-        assert!(!throttle.allowed("new", 1, THROTTLE_ENTRIES as i64));
-
-        // Expired keys are dropped first
-        throttle.fail("later", THROTTLE_WINDOW * 10);
-        assert_eq!(throttle.len(), 1);
-    }
-
     #[tokio::test]
     async fn test_sign_in() {
         let app = TestApp::new().await;
@@ -537,7 +276,6 @@ mod tests {
         assert_ne!(stored, token);
         assert_eq!(stored, digest(token));
     }
-
     #[tokio::test]
     async fn test_sign_in_invalid() {
         let app = TestApp::new().await;
@@ -566,7 +304,6 @@ mod tests {
             assert!(!headers.contains_key("set-cookie"));
         }
     }
-
     #[tokio::test]
     async fn test_sign_in_throttled() {
         let app = TestApp::new().await;
@@ -593,7 +330,6 @@ mod tests {
         // Other addresses can still sign in from the same client
         app.sign_in("ravi@example.com", "other").await;
     }
-
     #[tokio::test]
     async fn test_sign_in_throttled_client() {
         let app = TestApp::new().await;
@@ -611,7 +347,6 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     }
-
     #[tokio::test]
     async fn test_sign_in_requires_json() {
         let app = TestApp::new().await;
@@ -625,7 +360,6 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
-
     #[tokio::test]
     async fn test_session() {
         let app = TestApp::new().await;
@@ -641,7 +375,6 @@ mod tests {
         let view: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(view["name"], "Nora Vale");
     }
-
     #[tokio::test]
     async fn test_sign_out() {
         let app = TestApp::new().await;
@@ -669,69 +402,6 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
     }
-
-    #[tokio::test]
-    async fn test_profile_name() {
-        let app = TestApp::new().await;
-        assert_eq!(
-            profile_name(&app.state, "nora.vale@example.com")
-                .await
-                .unwrap(),
-            "Nora Vale"
-        );
-        let database = app.state.mailbox.database();
-        sqlx::query("UPDATE profiles SET name = 'N. Vale'")
-            .execute(database.pool())
-            .await
-            .unwrap();
-        assert_eq!(
-            profile_name(&app.state, "nora.vale@example.com")
-                .await
-                .unwrap(),
-            "N. Vale"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_profile_name_concurrent() {
-        let app = TestApp::new().await;
-        let state = &app.state;
-        let names = futures_join(state).await;
-        assert!(names.iter().all(|name| name == "Lena Okafor"));
-        let row = sqlx::query("SELECT COUNT(*) FROM profiles")
-            .fetch_one(state.mailbox.database().pool())
-            .await
-            .unwrap();
-        assert_eq!(row.try_get::<i64, _>(0).unwrap(), 1);
-    }
-
-    /// Creates the same profile from eight requests at once.
-    async fn futures_join(state: &SharedState) -> Vec<String> {
-        let tasks: Vec<_> = (0..8)
-            .map(|_| {
-                let state = state.clone();
-                tokio::spawn(async move {
-                    profile_name(&state, "lena.okafor@example.com")
-                        .await
-                        .unwrap()
-                })
-            })
-            .collect();
-        let mut names = Vec::new();
-        for task in tasks {
-            names.push(task.await.unwrap());
-        }
-        names
-    }
-
-    #[test]
-    fn test_name_from_address() {
-        assert_eq!(name_from_address("nora@example.com"), "Nora");
-        assert_eq!(name_from_address("nora.vale@example.com"), "Nora Vale");
-        assert_eq!(name_from_address("tomás_reis-2@x"), "Tomás Reis 2");
-        assert_eq!(name_from_address("...@example.com"), "...@example.com");
-    }
-
     #[test]
     fn test_session_cookie() {
         assert_eq!(
@@ -743,7 +413,6 @@ mod tests {
             "mailsis_session=abc; Path=/; HttpOnly; SameSite=Strict; Max-Age=60; Secure"
         );
     }
-
     #[test]
     fn test_cookie() {
         let mut headers = HeaderMap::new();
@@ -757,29 +426,5 @@ mod tests {
         assert_eq!(cookie(&headers, "missing"), None);
         headers.insert(header::COOKIE, HeaderValue::from_static("mailsis_session="));
         assert_eq!(cookie(&headers, COOKIE), None);
-    }
-
-    #[test]
-    fn test_random_token() {
-        let first = random_token();
-        assert_eq!(first.len(), 64);
-        assert!(first.chars().all(|char| char.is_ascii_hexdigit()));
-        assert_ne!(first, random_token());
-    }
-
-    #[test]
-    fn test_digest() {
-        assert_eq!(
-            digest("abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn test_constant_eq() {
-        assert!(constant_eq(b"abc", b"abc"));
-        assert!(!constant_eq(b"abc", b"abd"));
-        assert!(!constant_eq(b"abc", b"ab"));
-        assert!(constant_eq(b"", b""));
     }
 }
