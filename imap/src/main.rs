@@ -408,8 +408,8 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
             .await?;
         }
 
-        // Fetching the body of an email marks it as read, as it does
-        // for every other client of the mailbox
+        // Mark an email as read once its body is fetched, as every other
+        // client of the mailbox does
         if let Some(index) = &self.index {
             if !read.is_empty() {
                 index

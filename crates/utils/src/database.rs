@@ -154,7 +154,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
         Statement::Index("messages_thread", "messages", "account, thread"),
         Statement::Index("messages_message_id", "messages", "account, message_id"),
         Statement::Index("messages_from", "messages", "account, from_address"),
-        // Lists, pages and counts are read from these alone, never from the rows
+        // Read lists, pages and counts from these alone, never from the rows
         Statement::Index(
             "messages_list",
             "messages",

@@ -941,7 +941,7 @@ impl<S: StorageEngine> Mailbox<S> {
         let from_them: i64 = row.try_get(0)?;
         let automatic: i64 = row.try_get(1)?;
 
-        // Only the emails with files are read, so that the sum is the same
+        // Read only the emails with files, so that the sum is the same
         // whatever the database makes of SUM
         let files = sqlx::query(&self.database.sql(
             "SELECT files FROM messages \
@@ -956,7 +956,7 @@ impl<S: StorageEngine> Mailbox<S> {
         .map(|row| row.try_get::<i64, _>(0))
         .sum::<Result<i64, _>>()?;
 
-        // The recipients are kept as JSON, where the address is a string
+        // Match the address as a JSON string, as the recipients are kept as JSON
         let written = serde_json::to_string(address).unwrap_or_default();
         let pattern = format!("%\"address\":{}%", escape_like(&written));
         let from_you: i64 = sqlx::query(&self.database.sql(

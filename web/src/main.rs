@@ -107,8 +107,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .map(KindRule::from_config)
         .collect();
-    // The emails written here go through the routing of the SMTP server to
-    // its users, and to the servers of their domains for everyone else
+    // Send the emails written here through the routing of the SMTP server
+    // to its users, and to the servers of their domains for everyone else
     let router = build_router(&config.smtp, &crate_root)
         .await
         .map_err(|error| {
@@ -182,7 +182,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         proxies,
     });
 
-    // Held emails are released when their time comes, and delivered after
+    // Release the held emails when their time comes, and deliver them after
     spawn_outbox(state.clone());
     spawn_delivery(state.clone());
 

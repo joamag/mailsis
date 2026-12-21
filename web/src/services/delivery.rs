@@ -255,7 +255,7 @@ impl Delivery {
                     .filter(|(host, _)| !host.is_empty())
                     .take(SERVERS)
                     .collect();
-                // A null MX (RFC 7505) says that the domain takes no email
+                // Refuse a domain with a null MX (RFC 7505), which takes no email
                 if servers.is_empty() {
                     return Err(Failure::Permanent(
                         "The domain of the address takes no email".to_string(),
@@ -263,7 +263,7 @@ impl Delivery {
                 }
                 Ok(servers)
             }
-            // A domain without MX records takes email at its own address (RFC 5321)
+            // Send to the domain itself when it has no MX records (RFC 5321)
             Err(mail_auth::Error::DnsRecordNotFound(_)) => {
                 Ok(vec![(domain.to_string(), SMTP_PORT)])
             }

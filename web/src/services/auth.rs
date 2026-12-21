@@ -220,7 +220,7 @@ pub async fn profile_name(state: &SharedState, address: &str) -> Result<String, 
         .create(address, &name, Utc::now().timestamp_millis())
         .await;
 
-    // Another request may have created the profile at the same time
+    // Read the profile again, as another request may have created it at the same time
     if created.is_err() {
         if let Some(name) = profiles.name(address).await? {
             return Ok(name);
