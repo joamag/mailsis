@@ -76,7 +76,7 @@ export function SignInForm({
     const passwordRef = useRef<HTMLInputElement>(null);
     const formRef = useRef<HTMLFormElement>(null);
 
-    // A wrong password is cleared, and the address is kept
+    // Clear a wrong password, and keep the address
     if (told !== attempt) {
         setTold(attempt);
         if (error === "wrong") setPassword("");

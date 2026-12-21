@@ -204,7 +204,7 @@ export function move(change: () => void, { move, from, to, fold }: Options) {
             name(to);
         });
     } catch {
-        // A browser that refuses to start it still draws the change
+        // Still draw the change in a browser that refuses to start it
         end();
         return flush();
     }

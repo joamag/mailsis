@@ -58,7 +58,7 @@ export function MailTemplate({
 }: Props) {
     const scroller = useRef<HTMLDivElement>(null);
 
-    // Another conversation starts at the top
+    // Start another conversation at the top
     useLayoutEffect(() => {
         if (scroller.current) scroller.current.scrollTop = 0;
     }, [mailKey]);

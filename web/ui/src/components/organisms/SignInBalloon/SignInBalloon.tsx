@@ -56,7 +56,7 @@ export function SignInBalloon({ mood = "rest", ref }: Props) {
 
     useImperativeHandle(ref, () => ({ lookAt }), [lookAt]);
 
-    // Its eyes follow the mouse, wherever it is on the screen
+    // Follow the mouse with its eyes, wherever it is on the screen
     useEffect(() => {
         const follow = (event: PointerEvent) => {
             if (event.pointerType === "mouse") {

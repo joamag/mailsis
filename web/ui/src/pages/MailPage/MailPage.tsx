@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { api, fileUrl } from "../../api/client";
 import type {
@@ -43,6 +49,7 @@ import {
 import type { Mode, WindowState } from "../../state/draft";
 import { useDraft } from "../../state/DraftProvider";
 import { useKeys } from "../../state/keys";
+import type { Keys } from "../../state/keys";
 import type { Place } from "../../state/mail";
 import { useMail } from "../../state/MailProvider";
 import { listen, morph, move, skip } from "../../state/motion";
@@ -132,7 +139,7 @@ export function MailPage() {
 
     const { draft, window: shape, invalid } = drafting.state;
 
-    // A reply asked for before its email was open is written once it is
+    // Write a reply asked for before its email was open once it is
     useEffect(() => {
         if (wanted.current && mail.conversation) {
             drafting.reply(wanted.current, mail.conversation);
@@ -140,7 +147,7 @@ export function MailPage() {
         }
     }, [mail.conversation, drafting]);
 
-    // A press while the screen moves ends the move, and goes to what is under it
+    // End the move on a press while the screen moves, and let it go to what is under it
     useEffect(() => listen(), []);
 
     /**
@@ -189,7 +196,7 @@ export function MailPage() {
 
     const go = (to: Place) => move(() => mail.go(to), { move: "swap" });
 
-    // The emails the command box finds, once the typing rests
+    // Find the emails of the command box, once the typing rests
     const typed = palette?.trim() ?? "";
     useEffect(() => {
         if (typed.length < 2) return;
@@ -343,7 +350,7 @@ export function MailPage() {
         setCard(undefined);
     };
 
-    // A card closes as the page scrolls, and its timer goes with the page
+    // Close a card as the page scrolls, and let its timer go with the page
     useEffect(() => {
         if (!card) return;
         const scroll = () => setCard(undefined);
@@ -352,7 +359,7 @@ export function MailPage() {
     }, [card]);
     useEffect(() => () => window.clearTimeout(cardTimer.current), []);
 
-    // Whether the sender checks of the newest email of the card's person passed
+    // Tell whether the sender checks of the newest email of the card's person passed
     const theirs =
         card &&
         mail.conversation?.messages
@@ -360,7 +367,7 @@ export function MailPage() {
             .at(-1);
     const verdict = theirs ? verdictOf(theirs) : undefined;
 
-    // The email a reply answers, of the conversation that shows
+    // Find the email a reply answers, of the conversation that shows
     const answered =
         mail.conversation && answeredOf(mail.conversation, me.address);
 
@@ -374,7 +381,7 @@ export function MailPage() {
         openFrom(selected);
     };
 
-    // The people of the mailbox, whom the address fields suggest
+    // Gather the people of the mailbox, whom the address fields suggest
     const people = peopleOf(rows, me.address);
 
     useTitle(place.query ? place.query : messages.mail.folders[place.folder]);
@@ -409,7 +416,7 @@ export function MailPage() {
         );
     };
 
-    const act = (thread: string, action: RowAction) => {
+    const actOn = (thread: string, action: RowAction) => {
         if (action === "open") {
             if (view === "split") mail.select(thread);
             else openFrom(thread);
@@ -418,8 +425,18 @@ export function MailPage() {
         else if (action === "later") leave(() => mail.later(thread));
         else mail.toggleRead(thread);
     };
+    const acting = useRef(actOn);
+    // Keep what a row does known as it is drawn, so that the rows, which
+    // are told it once, aren't drawn again each time the page is
+    useLayoutEffect(() => {
+        acting.current = actOn;
+    });
+    const act = useCallback(
+        (thread: string, action: RowAction) => acting.current(thread, action),
+        [],
+    );
 
-    useKeys({
+    const keys: Keys = {
         j: () => step(1),
         ArrowDown: () => step(1),
         k: () => step(-1),
@@ -449,7 +466,7 @@ export function MailPage() {
             if (preview) return setPreview(undefined);
             if (card) return closeCard();
             if (palette !== null) return setPalette(null);
-            // The reply being written folds, keeping its text
+            // Fold the reply being written, keeping its text
             if (
                 draft?.inline &&
                 !draft.folded &&
@@ -458,10 +475,10 @@ export function MailPage() {
                 drafting.fold(true);
                 return;
             }
-            // The maximised window goes back to the corner
+            // Bring the maximised window back to the corner
             if (draft && !draft.inline && shape === "big")
                 return reshape("open");
-            // The draft being typed is minimised, never discarded
+            // Minimise the draft being typed, never discarding it
             if (
                 draft &&
                 !draft.inline &&
@@ -478,7 +495,11 @@ export function MailPage() {
             }
             if (draft && !draft.inline && shape === "open") reshape("small");
         },
-    });
+    };
+    // Leave what is behind a dialog alone, but for closing it
+    useKeys(
+        raw || preview || palette !== null ? { Escape: keys.Escape } : keys,
+    );
 
     const empty = place.query ? (
         <EmptyState
@@ -564,8 +585,20 @@ export function MailPage() {
                 current && (
                     <MessageToolbar
                         back={view !== "split"}
-                        unread={row?.unread ?? false}
-                        starred={row?.starred ?? false}
+                        unread={
+                            row
+                                ? row.unread
+                                : !!mail.conversation?.messages.some(
+                                      (message) => !message.seen,
+                                  )
+                        }
+                        starred={
+                            row
+                                ? row.starred
+                                : !!mail.conversation?.messages.some(
+                                      (message) => message.starred,
+                                  )
+                        }
                         position={
                             index >= 0
                                 ? { index: index + 1, total: rows.length }
@@ -599,6 +632,7 @@ export function MailPage() {
                         pending={drafting.pending.filter(
                             (each) => each.thread === current,
                         )}
+                        onEarlier={mail.earlier}
                         onPerson={showCard}
                         onPersonLeave={leaveCard}
                         onEditAgain={(message) =>

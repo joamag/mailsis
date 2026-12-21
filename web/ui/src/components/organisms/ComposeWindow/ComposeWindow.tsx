@@ -62,7 +62,7 @@ export function ComposeWindow({
     const small = window === "small";
     const big = window === "big";
 
-    // The address takes the cursor when it was refused or is still empty
+    // Give the address the cursor when it was refused or is still empty
     useEffect(() => {
         if (invalid) to.current?.focus();
     }, [invalid]);

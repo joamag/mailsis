@@ -29,7 +29,7 @@ describe("SignInBalloon", () => {
             balloonStyles.roaring,
         );
 
-        // What ends inside it is not its arrival
+        // Don't take what ends inside it for its arrival
         fireEvent.animationEnd(container.querySelector("svg")!);
         expect(sky).toHaveClass(styles.arriving);
 

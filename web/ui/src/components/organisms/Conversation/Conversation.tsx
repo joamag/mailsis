@@ -58,6 +58,10 @@ type Props = {
      */
     onEditAgain?: (message: MessageView) => void;
     /**
+     * Brings the older emails of the conversation, left out at first.
+     */
+    onEarlier?: () => void;
+    /**
      * Tells of a person whose name or avatar is pointed at, or pressed
      * when `now` is set, from the element it is on.
      */
@@ -214,6 +218,7 @@ export function Conversation({
     after,
     pending = [],
     onEditAgain,
+    onEarlier,
     onPerson,
     onPersonLeave,
 }: Props) {
@@ -222,7 +227,7 @@ export function Conversation({
     const checked = checkedOf(conversation, me.address);
     const verdict = verdictOf(checked);
 
-    // An email the user sent says where it stands, instead of who sent it
+    // Say where an email the user sent stands, instead of who sent it
     const newest = conversation.messages.at(-1);
     const sent =
         newest?.from.address === me.address && newest.deliveries.length > 0
@@ -309,6 +314,15 @@ export function Conversation({
                     message={checked}
                     onRaw={() => onRaw(checked)}
                 />
+            )}
+            {conversation.earlier > 0 && onEarlier && (
+                <div className={styles.earlier}>
+                    <TextButton
+                        icon="up"
+                        label={messages.mail.earlier(conversation.earlier)}
+                        onClick={onEarlier}
+                    />
+                </div>
             )}
             {conversation.messages.map((message) => {
                 const own = message.from.address === me.address;

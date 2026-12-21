@@ -367,7 +367,7 @@ describe("listen", () => {
                 new MouseEvent("click", { bubbles: true }),
             );
 
-        // A press without a transition is the browser's own
+        // Leave a press without a transition to the browser
         document.dispatchEvent(new PointerEvent("pointerdown"));
         under.mockReturnValue(field);
         click();
@@ -378,7 +378,7 @@ describe("listen", () => {
         click();
         expect(field).toHaveFocus();
 
-        // Nothing under it, or the page itself
+        // Find nothing under it, or the page itself
         for (const found of [null, document.documentElement]) {
             skip();
             move(() => hold(() => {}), { move: "next" });
@@ -387,7 +387,7 @@ describe("listen", () => {
             expect(() => click()).not.toThrow();
         }
 
-        // Once it stops listening, a press is the browser's own again
+        // Leave a press to the browser again once it stops listening
         stop();
         const skipped = started[0].skipTransition.mock.calls.length;
         document.dispatchEvent(new PointerEvent("pointerdown"));

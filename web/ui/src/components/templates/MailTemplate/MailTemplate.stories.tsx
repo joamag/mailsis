@@ -109,7 +109,11 @@ const meta = {
         ),
         mail: (
             <Conversation
-                conversation={{ thread: "menu", messages: [message()] }}
+                conversation={{
+                    thread: "menu",
+                    messages: [message()],
+                    earlier: 0,
+                }}
                 me={NORA}
                 now={NOW}
                 info={false}

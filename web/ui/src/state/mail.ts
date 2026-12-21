@@ -115,7 +115,13 @@ export type MailAction =
     | { type: "counts"; counts: UnreadCounts }
     | { type: "flags"; threads: string[]; change: FlagChange }
     | { type: "remove"; threads: string[]; keepOpen: boolean }
-    | { type: "restore"; state: MailState }
+    | {
+          type: "putBack";
+          key: string;
+          rows: { index: number; row: Conversation }[];
+          selected: string | null;
+          open: string | null;
+      }
     | { type: "draw"; state: MailState };
 
 /**
@@ -155,7 +161,7 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
             };
         case "page": {
             if (action.key !== placeKey(state.place)) return state;
-            // Rows that haven't come are real empty values, never holes,
+            // Make the rows that haven't come real empty values, never holes,
             // which some() and filter() would skip
             const rows = Array.from(
                 { length: action.page.total },
@@ -190,7 +196,7 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
                 rows,
                 ready: true,
                 selected: state.selected ?? rows[0]?.thread ?? null,
-                // Before the first page came, nothing is new
+                // Take nothing for new before the first page came
                 fresh: state.ready
                     ? action.page.conversations
                           .filter(
@@ -208,7 +214,7 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
                 fresh: [],
             };
         case "step": {
-            // The open conversation moves on, or else the chosen row
+            // Move the open conversation on, or else the chosen row
             const from = state.open ?? state.selected;
             const index = state.rows.findIndex((row) => row?.thread === from);
             const next =
@@ -261,7 +267,7 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
             );
             let next = state.selected;
             if (moving && state.selected) {
-                // The row below takes the place of the one that leaves, or else the one above
+                // Put the row below in the place of the one that leaves, or else the one above
                 const rest = state.rows.filter(
                     (row) =>
                         !row ||
@@ -286,10 +292,25 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
                 fresh: [],
             };
         }
-        case "restore":
-            return { ...action.state, counts: state.counts, fresh: [] };
+        case "putBack": {
+            // Bring back only the rows that left, where they were, leaving
+            // alone what changed since
+            if (action.key !== placeKey(state.place)) return state;
+            const rows = [...state.rows];
+            for (const { index, row } of action.rows) {
+                if (rows.some((each) => each?.thread === row.thread)) continue;
+                rows.splice(Math.min(index, rows.length), 0, row);
+            }
+            return {
+                ...state,
+                rows,
+                selected: action.selected ?? state.selected,
+                open: action.open ?? state.open,
+                fresh: [],
+            };
+        }
         case "draw":
-            // The screen catches up with the copy kept as the state changed
+            // Catch the screen up with the copy kept as the state changed
             return action.state;
     }
 }

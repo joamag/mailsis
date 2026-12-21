@@ -32,6 +32,7 @@ const sent = (...deliveries: DeliveryView[]) =>
 const view = (...messages: ConversationView["messages"]): ConversationView => ({
     thread: "menu",
     messages,
+    earlier: 0,
 });
 
 const renderConversation = (
@@ -211,6 +212,40 @@ describe("Conversation", () => {
         });
 
         expect(screen.getByText("builds@ci.example")).toBeInTheDocument();
+    });
+
+    it("offers the older emails of a long conversation, and brings them when asked", () => {
+        const onEarlier = vi.fn();
+        renderConversation({
+            conversation: { ...view(message()), earlier: 12 },
+            onEarlier,
+        });
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "12 earlier emails" }),
+        );
+
+        expect(onEarlier).toHaveBeenCalledTimes(1);
+    });
+
+    it("offers no older emails when there are none, or no way to bring them", () => {
+        const { rerender } = renderConversation({ onEarlier: vi.fn() });
+
+        expect(screen.queryByRole("button", { name: /earlier/ })).toBeNull();
+
+        rerender(
+            <Conversation
+                conversation={{ ...view(message()), earlier: 1 }}
+                me={ME}
+                now={NOW}
+                info={false}
+                onInfo={vi.fn()}
+                onRaw={vi.fn()}
+                onPreview={vi.fn()}
+            />,
+        );
+
+        expect(screen.queryByRole("button", { name: /earlier/ })).toBeNull();
     });
 
     it("shows the time of each email", () => {

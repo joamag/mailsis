@@ -23,7 +23,7 @@ export const typing = (target: EventTarget | null) =>
 export function useKeys(keys: Keys) {
     const latest = useRef(keys);
 
-    // The keys of a drawing are known as it is drawn, as a key can come
+    // Know the keys of a drawing as it is drawn, as a key can come
     // before its effects run
     useLayoutEffect(() => {
         latest.current = keys;

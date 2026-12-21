@@ -1,8 +1,8 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
-// The API is served by mailsis-web, which the development server hands it
-// to, so that the interface is tried against a real mailbox.
+// Hand the API to mailsis-web, which serves it, so that the interface is
+// tried against a real mailbox.
 const api = process.env.MAILSIS_WEB ?? "http://127.0.0.1:8080";
 
 export default defineConfig({
@@ -13,7 +13,7 @@ export default defineConfig({
         },
     },
     build: {
-        // Current versions of Chrome, Edge, Safari and Firefox.
+        // Build for current versions of Chrome, Edge, Safari and Firefox.
         target: ["chrome123", "edge123", "safari17.5", "firefox120"],
     },
     test: {
@@ -23,7 +23,7 @@ export default defineConfig({
         setupFiles: ["./src/test/setup.ts"],
         coverage: {
             provider: "v8",
-            // Listing the sources makes files without tests count as uncovered.
+            // List the sources, so that files without tests count as uncovered.
             include: ["src/**/*.{ts,tsx}"],
             exclude: [
                 "src/main.tsx",

@@ -162,11 +162,22 @@ export type MessageView = Entry & {
      * Where the user's own email stands with each recipient.
      */
     deliveries: DeliveryView[];
+    /**
+     * The people of its Reply-To header, whom a reply goes to.
+     */
+    reply_to: Person[];
 };
 
+/**
+ * A conversation, ready to be shown: its newest emails, the oldest first.
+ */
 export type ConversationView = {
     thread: string;
     messages: MessageView[];
+    /**
+     * How many older emails of it were left out, which come when asked.
+     */
+    earlier: number;
 };
 
 /**

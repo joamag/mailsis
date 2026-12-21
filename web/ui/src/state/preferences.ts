@@ -42,7 +42,7 @@ const write = (key: string, value: string) => {
     try {
         window.localStorage.setItem(key, value);
     } catch {
-        // A browser that keeps nothing still uses the choice until the page closes.
+        // Still use the choice until the page closes, in a browser that keeps nothing.
     }
 };
 

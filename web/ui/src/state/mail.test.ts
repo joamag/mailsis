@@ -472,23 +472,71 @@ describe("mailReducer", () => {
         expect(threads(after).slice(0, 3)).toEqual(["b", "c", undefined]);
     });
 
-    it("puts back a state, keeping the newest counts", () => {
-        const before = filled({ selected: "b" });
-        const counts = { folders: { inbox: 9 }, kinds: {} };
-        const after = mailReducer(
-            mailReducer(before, {
-                type: "remove",
-                threads: ["b"],
-                keepOpen: false,
-            }),
-            { type: "counts", counts },
-        );
+    it("puts back the rows that left where they were, leaving alone what changed since", () => {
+        const before = filled({ selected: "b", open: "b" });
+        const removed = mailReducer(before, {
+            type: "remove",
+            threads: ["b"],
+            keepOpen: true,
+        });
+        const changed = mailReducer(removed, {
+            type: "flags",
+            threads: ["d"],
+            change: { starred: true },
+        });
 
-        const state = mailReducer(after, { type: "restore", state: before });
+        const state = mailReducer(changed, {
+            type: "putBack",
+            key: KEY,
+            rows: [{ index: 1, row: before.rows[1]! }],
+            selected: "b",
+            open: "b",
+        });
 
         expect(threads(state)).toEqual(["a", "b", "c", "d"]);
+        expect(state.rows[3]?.starred).toBe(true);
         expect(state.selected).toBe("b");
-        expect(state.counts).toBe(counts);
+        expect(state.open).toBe("b");
+    });
+
+    it("keeps the chosen and the open conversation when they didn't leave", () => {
+        const state = mailReducer(filled({ selected: "c", open: null }), {
+            type: "putBack",
+            key: KEY,
+            rows: [{ index: 9, row: conversation("x") }],
+            selected: null,
+            open: null,
+        });
+
+        expect(threads(state)).toEqual(["a", "b", "c", "d", "x"]);
+        expect(state.selected).toBe("c");
+        expect(state.open).toBeNull();
+    });
+
+    it("doesn't put back a row that is there already, nor into another place", () => {
+        const state = filled();
+        const row = { index: 0, row: conversation("c") };
+
+        expect(
+            threads(
+                mailReducer(state, {
+                    type: "putBack",
+                    key: KEY,
+                    rows: [row],
+                    selected: null,
+                    open: null,
+                }),
+            ),
+        ).toEqual(["a", "b", "c", "d"]);
+        expect(
+            mailReducer(state, {
+                type: "putBack",
+                key: "sent||",
+                rows: [{ index: 0, row: conversation("x") }],
+                selected: "x",
+                open: null,
+            }),
+        ).toBe(state);
     });
 
     it("draws the copy of the state as it is, with what is new and its counts", () => {

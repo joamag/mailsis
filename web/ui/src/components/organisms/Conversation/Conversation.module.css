@@ -21,6 +21,13 @@
     color: var(--bad);
 }
 
+.earlier {
+    padding: 10px 0;
+    margin-left: -10px;
+    border-top: 1px solid var(--line);
+    font-size: 14px;
+}
+
 .message {
     display: flex;
     gap: 14px;

@@ -44,6 +44,19 @@ describe("ToastProvider", () => {
         expect(screen.getByRole("status")).toHaveTextContent("none");
     });
 
+    it("tells a toast for its own time, when it has one", () => {
+        vi.useFakeTimers();
+        renderProvider();
+
+        act(() => kept.toasting!.tell({ text: "Sent", time: 9000 }));
+        act(() => vi.advanceTimersByTime(8999));
+
+        expect(screen.getByRole("status")).toHaveTextContent("Sent");
+
+        act(() => vi.advanceTimersByTime(1));
+        expect(screen.getByRole("status")).toHaveTextContent("none");
+    });
+
     it("tells a toast in place of the one that shows, for six seconds more", () => {
         vi.useFakeTimers();
         renderProvider();

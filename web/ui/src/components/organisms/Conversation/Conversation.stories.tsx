@@ -9,6 +9,7 @@ const meta = {
     args: {
         conversation: {
             thread: "menu",
+            earlier: 0,
             messages: [
                 message({
                     id: "menu-1",
@@ -67,6 +68,7 @@ export const Failed: Story = {
     args: {
         conversation: {
             thread: "rocket",
+            earlier: 0,
             messages: [
                 message({
                     id: "rocket",
@@ -90,6 +92,7 @@ export const Retrying: Story = {
     args: {
         conversation: {
             thread: "tickets",
+            earlier: 0,
             messages: [
                 message({
                     id: "tickets",
@@ -132,5 +135,19 @@ export const Pending: Story = {
                 date: NOW,
             },
         ],
+    },
+};
+
+/**
+ * A long conversation, whose older emails come when asked.
+ */
+export const Earlier: Story = {
+    args: {
+        conversation: {
+            thread: "menu",
+            earlier: 12,
+            messages: [message({ id: "menu-2" })],
+        },
+        onEarlier: () => {},
     },
 };

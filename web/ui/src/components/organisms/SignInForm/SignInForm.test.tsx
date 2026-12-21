@@ -98,7 +98,7 @@ describe("SignInForm", () => {
         const onLook = vi.fn();
         render(<SignInForm onSubmit={() => {}} onLook={onLook} />);
 
-        // Taking the cursor at first, the address is looked at already
+        // Look at the address already, as it takes the cursor at first
         expect(onLook).toHaveBeenCalledTimes(1);
         onLook.mockClear();
 

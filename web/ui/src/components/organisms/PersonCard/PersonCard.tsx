@@ -120,7 +120,7 @@ export function PersonCard({
     const words = messages.person;
     const name = person.name || person.address;
 
-    // It is placed once its height is known, and again as it changes
+    // Place it once its height is known, and again as it changes
     useLayoutEffect(() => {
         const height = card.current?.offsetHeight ?? 0;
         const next = placeOf(anchor, height, {

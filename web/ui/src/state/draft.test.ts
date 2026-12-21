@@ -35,6 +35,7 @@ const RAVI = { name: "Ravi Menon", address: "ravi@example.com" };
  */
 const MENU: ConversationView = {
     thread: "menu",
+    earlier: 0,
     messages: [
         message({
             id: "menu-1",
@@ -136,6 +137,31 @@ describe("written", () => {
         );
         expect(written("", "ravi@example.com")).toBe("ravi@example.com");
     });
+
+    it("quotes a name that holds what would split or end it", () => {
+        expect(written("Menon, Ravi", "ravi@example.com")).toBe(
+            '"Menon, Ravi" <ravi@example.com>',
+        );
+        expect(written('Ravi "R" M\\enon', "ravi@example.com")).toBe(
+            '"Ravi \\"R\\" M\\\\enon" <ravi@example.com>',
+        );
+        for (const name of ["a;b", "a<b", "a>b", "a@b"]) {
+            expect(written(name, "c@d.e")).toBe(`"${name}" <c@d.e>`);
+        }
+    });
+
+    it("writes quoted names that a field splits back into one recipient each", () => {
+        const field = [
+            written("Doe, John", "john@example.com"),
+            written('Ravi "R"; Menon', "ravi@example.com"),
+        ].join(", ");
+
+        expect(recipients(field)).toEqual([
+            '"Doe, John" <john@example.com>',
+            '"Ravi \\"R\\"; Menon" <ravi@example.com>',
+        ]);
+        expect(valid(field)).toBe(true);
+    });
 });
 
 describe("nameOf", () => {
@@ -159,6 +185,14 @@ describe("recipients", () => {
         expect(
             recipients('"Menon, Ravi" <ravi@example.com>, sofia@example.com'),
         ).toEqual(['"Menon, Ravi" <ravi@example.com>', "sofia@example.com"]);
+    });
+
+    it("keeps a quote escaped inside quotes, and a backslash outside them", () => {
+        expect(recipients('"a \\", b" <a@b.c>, c\\d@e.f, g@h')).toEqual([
+            '"a \\", b" <a@b.c>',
+            "c\\d@e.f",
+            "g@h",
+        ]);
     });
 });
 
@@ -222,7 +256,10 @@ describe("answeredOf", () => {
     it("answers the newest email when all are the user's own", () => {
         expect(answeredOf(MENU, "tomas@northpier.example").id).toBe("menu-2");
         expect(
-            answeredOf({ thread: "x", messages: [MENU.messages[1]] }, ME).id,
+            answeredOf(
+                { ...MENU, thread: "x", messages: [MENU.messages[1]] },
+                ME,
+            ).id,
         ).toBe("menu-2");
     });
 });
@@ -238,6 +275,15 @@ describe("repliedOf", () => {
         expect(repliedOf(MENU.messages[1], ME)).toEqual([
             { name: "Tomás Reis", address: "tomas@northpier.example" },
         ]);
+    });
+
+    it("answers those the sender asked replies to go to, rather than the sender", () => {
+        const asked = message({ reply_to: [SOFIA, RAVI] });
+
+        expect(repliedOf(asked, ME)).toEqual([SOFIA, RAVI]);
+        expect(
+            repliedOf({ ...MENU.messages[1], reply_to: [SOFIA] }, ME),
+        ).toEqual(MENU.messages[1].to);
     });
 
     it("answers the user's own email to nobody else as the user", () => {
@@ -332,8 +378,45 @@ describe("replyDraft", () => {
         );
     });
 
+    it("answers a sender whose name has a comma, as one recipient that can be sent", () => {
+        const doe = { name: "Doe, John", address: "john@example.com" };
+        const draft = replyDraft(
+            "reply",
+            { ...MENU, messages: [message({ id: "x-1", from: doe })] },
+            ME,
+            NOW,
+        );
+
+        expect(draft.to).toBe('"Doe, John" <john@example.com>');
+        expect(draft.who).toBe("Doe, John");
+        expect(valid(draft.to)).toBe(true);
+    });
+
+    it("answers those the sender asked replies to go to, and everyone else in Cc", () => {
+        const asked = {
+            ...MENU,
+            messages: [
+                message({
+                    id: "x-1",
+                    reply_to: [SOFIA],
+                    to: [{ name: "Nora Vale", address: ME }, RAVI],
+                }),
+            ],
+        };
+
+        expect(replyDraft("all", asked, ME, NOW)).toMatchObject({
+            to: "Sofia Marchetti <sofia@example.com>",
+            cc: "Ravi Menon <ravi@example.com>",
+            who: "Sofia Marchetti",
+        });
+    });
+
     it("answers the sender alone when there is nobody else", () => {
-        const alone = { thread: "x", messages: [message({ id: "x-1" })] };
+        const alone = {
+            thread: "x",
+            messages: [message({ id: "x-1" })],
+            earlier: 0,
+        };
 
         expect(replyDraft("all", alone, ME, NOW)).toMatchObject({
             mode: "reply",
@@ -360,6 +443,7 @@ describe("replyDraft", () => {
     it("answers the user's own email to the people it went to", () => {
         const sent = {
             thread: "sent",
+            earlier: 0,
             messages: [
                 message({
                     id: "sent-1",
@@ -380,6 +464,7 @@ describe("replyDraft", () => {
         const plain = {
             thread: "x",
             messages: [message({ from: { name: "", address: "a@b.c" } })],
+            earlier: 0,
         };
 
         expect(replyDraft("reply", plain, ME, NOW)).toMatchObject({

@@ -47,7 +47,7 @@ export function SessionProvider({ children }: Props) {
         api.session().then(
             (session) => {
                 if (!current) return;
-                keepCsrf(session.csrf);
+                keepCsrf(session.csrf, session.address);
                 setUser(session);
                 setStatus("signedIn");
             },
@@ -66,7 +66,7 @@ export function SessionProvider({ children }: Props) {
             user,
             signIn: async (address, password) => {
                 const session = await api.signIn(address, password);
-                keepCsrf(session.csrf);
+                keepCsrf(session.csrf, session.address);
                 return session;
             },
             enter: (session) => {

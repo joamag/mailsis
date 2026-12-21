@@ -23,6 +23,11 @@ export type WindowState = "open" | "small" | "big";
  * last message of a conversation, and moves between the two.
  */
 export type Draft = {
+    /**
+     * Names the draft while it is written, so that a file uploaded for it
+     * finds it, and none other.
+     */
+    id?: string;
     to: string;
     cc: string;
     bcc: string;
@@ -109,10 +114,16 @@ export const busy = (draft?: Draft) =>
         (!draft.mode && !!draft.subject.trim()));
 
 /**
- * Writes a person as an address field takes them: `Name <address>`.
+ * Writes a person as an address field takes them: `Name <address>`, with
+ * the name in quotes when it holds what would split or end it.
  */
-export const written = (name: string, address: string) =>
-    name ? `${name} <${address}>` : address;
+export const written = (name: string, address: string) => {
+    if (!name) return address;
+    const quoted = /[,;"<>@\\]/.test(name)
+        ? `"${name.replace(/["\\]/g, "\\$&")}"`
+        : name;
+    return `${quoted} <${address}>`;
+};
 
 /**
  * Names a person as the reply box does: by their name, or else their address.
@@ -121,14 +132,21 @@ export const nameOf = (person: Person) => person.name || person.address;
 
 /**
  * Splits an address field into the recipients it names, by its commas,
- * leaving those inside quotes alone.
+ * leaving those inside quotes alone, where a backslash escapes a quote.
  */
 export const recipients = (value: string) => {
     const found: string[] = [];
     let current = "";
     let quoted = false;
+    let escaped = false;
     for (const char of value) {
-        if (char === '"') quoted = !quoted;
+        if (escaped) {
+            current += char;
+            escaped = false;
+            continue;
+        }
+        if (char === "\\" && quoted) escaped = true;
+        else if (char === '"') quoted = !quoted;
         if ((char === "," || char === ";") && !quoted) {
             found.push(current);
             current = "";
@@ -184,13 +202,13 @@ export const answeredOf = (conversation: ConversationView, me: string) =>
     conversation.messages[conversation.messages.length - 1];
 
 /**
- * The people a reply goes to: the sender, or, for an email of the user's
- * own, the people it went to.
+ * The people a reply goes to: those the sender asked replies to go to, or
+ * else the sender, or, for an email of the user's own, the people it went to.
  */
-export const repliedOf = (message: MessageView, me: string) =>
-    message.from.address === me && message.to.length
-        ? message.to
-        : [message.from];
+export const repliedOf = (message: MessageView, me: string) => {
+    if (message.from.address === me && message.to.length) return message.to;
+    return message.reply_to.length ? message.reply_to : [message.from];
+};
 
 /**
  * The people an answer to all goes to besides those a reply goes to, in Cc.
@@ -384,8 +402,8 @@ export function draftReducer(
             if (!state.draft?.inline) return state;
             return { ...state, draft: docked(state.draft), window: "open" };
         case "leave": {
-            // A reply belongs to its email: it is kept as a minimised draft
-            // when something was written, and let go when nothing was
+            // Keep a reply, which belongs to its email, as a minimised draft
+            // when something was written, and let it go when nothing was
             const draft = state.draft;
             if (!draft?.inline || draft.thread === action.thread) return state;
             if (!busy(draft))

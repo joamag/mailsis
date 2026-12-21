@@ -39,7 +39,7 @@ export function FolderMenu({
     const menu = useRef<HTMLDivElement>(null);
     const name = messages.mail.folders[folder];
 
-    // While open, a press elsewhere closes it, and so does Esc before anything else
+    // Close it while open on a press elsewhere, and on Esc before anything else
     useEffect(() => {
         if (!open) return;
         const press = (event: PointerEvent) => {

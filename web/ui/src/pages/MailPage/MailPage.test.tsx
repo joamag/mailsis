@@ -102,11 +102,17 @@ const server = (routes: Routes = {}, inbox: Conversation[] = INBOX) =>
             200,
             "Subject: Menu for Saturday\r\n\r\nPerfect.",
         ],
-        "PATCH /api/conversations": () => [200, { ids: ["x-1"] }],
+        "PATCH /api/conversations": () => [
+            200,
+            { ids: ["x-1"], folders: { "x-1": "inbox" } },
+        ],
         "PATCH /api/messages": () => [200, { changed: 1 }],
         "GET /api/draft": () => [200, { draft: null }],
         "PUT /api/draft": () => [200, {}],
-        "POST /api/send": () => [200, { id: "sent-1", send_at: 1 }],
+        "POST /api/send": () => [
+            200,
+            { id: "sent-1", send_at: Date.now() + 6000, wait: 6000 },
+        ],
         ...routes,
     });
 
@@ -470,7 +476,7 @@ describe("MailPage", () => {
         expect(made[0].options.duration).toBe(FLIGHT_TIME);
         expect(made[0].animation.cancel).not.toHaveBeenCalled();
 
-        // Once gone, it lands, and is let go
+        // Land it once gone, and let it go
         act(() => made[0].animation.onfinish?.());
         expect(made[0].animation.cancel).toHaveBeenCalledOnce();
 
@@ -750,6 +756,47 @@ describe("MailPage", () => {
         expect(
             within(dialog).getByRole("heading", { name: "(no subject)" }),
         ).toBeInTheDocument();
+    });
+
+    it("leaves the conversation behind the raw message and the picture to every key but Esc", async () => {
+        const requests = server({
+            "GET /api/messages/contract-1/raw": () => [200, "Subject: Hi"],
+        });
+        await opened();
+        press("j");
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+        const changes = () =>
+            requests.filter((request) => request.method === "PATCH").length;
+        const before = changes();
+
+        press("v");
+        const dialog = await screen.findByRole("dialog", {
+            name: "Raw message",
+        });
+        await waitFor(() =>
+            expect(dialog.querySelector("pre")).toHaveTextContent("Subject"),
+        );
+        for (const key of ["#", "e", "l", "s", "j", "k"]) press(key);
+
+        expect(changes()).toBe(before);
+        expect(subject()).toBe(VIEWS.contract);
+        press("Escape");
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "fish.png" }));
+        for (const key of ["#", "e", "s", "k"]) press(key);
+
+        expect(changes()).toBe(before);
+        expect(subject()).toBe(VIEWS.contract);
+        press("Escape");
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+        fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+        press("e");
+        press("j");
+
+        expect(changes()).toBe(before);
+        expect(subject()).toBe(VIEWS.contract);
     });
 
     it("does nothing with V before a conversation shows", async () => {
@@ -1174,6 +1221,101 @@ describe("MailPage", () => {
         ).toHaveLength(2);
     });
 
+    it("tells the flags of a conversation found away from the list by its emails", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        server({
+            "GET /api/conversations": (_, url) =>
+                url.searchParams.get("q") === "faraway"
+                    ? [
+                          200,
+                          page([
+                              conversation("far", {}, { subject: "Far away" }),
+                          ]),
+                      ]
+                    : [200, page(INBOX)],
+            "GET /api/conversations/far": () => [
+                200,
+                {
+                    thread: "far",
+                    messages: [
+                        message({
+                            id: "far-1",
+                            thread: "far",
+                            subject: "Far away",
+                            seen: true,
+                            starred: true,
+                        }),
+                    ],
+                    earlier: 0,
+                },
+            ],
+        });
+        await opened();
+
+        fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+        fireEvent.change(
+            screen.getByRole("combobox", { name: "Search and commands" }),
+            { target: { value: "faraway" } },
+        );
+        act(() => vi.advanceTimersByTime(SEARCH_REST));
+        fireEvent.click(
+            await screen.findByRole("option", { name: /Far away/ }),
+        );
+        await waitFor(() => expect(subject()).toBe("Far away"));
+
+        expect(
+            screen.getByRole("button", { name: "Star", pressed: true }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByRole("button", { name: "Mark as unread" }),
+        ).toBeInTheDocument();
+    });
+
+    it("brings the older emails of a long conversation when asked", async () => {
+        const requests = server({
+            "GET /api/conversations/menu": (_, url) => [
+                200,
+                url.searchParams.has("before")
+                    ? {
+                          thread: "menu",
+                          messages: [
+                              message({
+                                  id: "menu-0",
+                                  thread: "menu",
+                                  text: "The first of them.",
+                              }),
+                          ],
+                          earlier: 0,
+                      }
+                    : {
+                          thread: "menu",
+                          messages: [
+                              message({
+                                  id: "menu-1",
+                                  thread: "menu",
+                                  subject: "Menu for Saturday",
+                              }),
+                          ],
+                          earlier: 1,
+                      },
+            ],
+        });
+        await opened();
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "1 earlier email" }),
+        );
+
+        await screen.findByText("The first of them.");
+        expect(
+            requests.some(
+                (request) =>
+                    request.path === "/api/conversations/menu?before=menu-1",
+            ),
+        ).toBe(true);
+        expect(screen.queryByRole("button", { name: /earlier/ })).toBeNull();
+    });
+
     it("finds no emails with a single letter, nor keeps those of a search that failed", async () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         const requests = server({
@@ -1320,7 +1462,7 @@ describe("MailPage", () => {
             ),
         ).toBe(true);
 
-        // The pointer goes over to the card, which stays, and away from it
+        // Move the pointer over to the card, which stays, and away from it
         fireEvent.pointerLeave(name);
         fireEvent.pointerEnter(card()!);
         act(() => vi.advanceTimersByTime(CARD_CLOSE));
@@ -1527,7 +1669,7 @@ describe("MailPage", () => {
             expect(screen.getAllByText("No results")).toHaveLength(2),
         );
         press("1");
-        // The list says so, and the open email hidden behind it too
+        // Say so in the list, and in the open email hidden behind it too
         expect(
             (await screen.findAllByText('Nothing matches "nothing".'))[0],
         ).toBeVisible();

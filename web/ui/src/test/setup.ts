@@ -1,11 +1,11 @@
-// Has to stay first: it fills in jsdom before React loads.
+// Keep it first: it fills in jsdom before React loads.
 import "./jsdom";
 
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
 
-// What a test keeps in the storage of the browser or on the root of the page outlives it, so it is put back.
+// Put back what a test keeps in the storage of the browser or on the root of the page, which outlives it.
 afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();

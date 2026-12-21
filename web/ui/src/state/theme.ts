@@ -27,7 +27,7 @@ export function saveTheme(theme: Theme) {
     try {
         window.localStorage.setItem(THEME_KEY, theme);
     } catch {
-        // A browser that keeps nothing still shows the theme until the page closes.
+        // Still show the theme until the page closes, in a browser that keeps nothing.
     }
 }
 

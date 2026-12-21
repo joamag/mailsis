@@ -17,6 +17,18 @@ const answer = (status: number, body: unknown) => {
 };
 
 /**
+ * Answers the requests in turn with the statuses and bodies given, and keeps them.
+ */
+const answers = (...replies: [number, unknown][]) => {
+    const fetch = vi.fn(async () => {
+        const [status, body] = replies.shift() ?? [500, {}];
+        return new Response(JSON.stringify(body), { status });
+    });
+    vi.stubGlobal("fetch", fetch);
+    return fetch;
+};
+
+/**
  * The request a stand-in for fetch was asked for.
  */
 const sent = (fetch: ReturnType<typeof answer>, call = 0) => {
@@ -58,6 +70,62 @@ describe("keepCsrf", () => {
 
         expect(sent(fetch, 0).headers["X-Mailsis-CSRF"]).toBe("token");
         expect(sent(fetch, 1).headers["X-Mailsis-CSRF"]).toBeUndefined();
+    });
+
+    it("sends a change refused for its token once more, with the token of the session now", async () => {
+        const fetch = answers(
+            [403, { error: "forbidden" }],
+            [200, { address: "nora@example.com", csrf: "new" }],
+            [200, { deleted: 1 }],
+        );
+        keepCsrf("old", "nora@example.com");
+
+        expect(await api.remove(["a"])).toEqual({ deleted: 1 });
+
+        expect(sent(fetch, 1)).toMatchObject({ path: "/api/session" });
+        expect(sent(fetch, 2)).toMatchObject({
+            path: "/api/messages/delete",
+            body: { ids: ["a"] },
+        });
+        expect(sent(fetch, 2).headers["X-Mailsis-CSRF"]).toBe("new");
+    });
+
+    it("sends a change once more at most, and never for another user", async () => {
+        const fetch = answers(
+            [403, { error: "forbidden" }],
+            [200, { address: "nora@example.com", csrf: "new" }],
+            [403, { error: "forbidden" }],
+        );
+        keepCsrf("old", "nora@example.com");
+
+        await expect(api.remove(["a"])).rejects.toMatchObject({ status: 403 });
+        expect(fetch).toHaveBeenCalledTimes(3);
+
+        const other = answers(
+            [403, { error: "forbidden" }],
+            [200, { address: "ravi@example.com", csrf: "his" }],
+        );
+
+        await expect(api.remove(["a"])).rejects.toMatchObject({ status: 403 });
+        expect(other).toHaveBeenCalledTimes(2);
+
+        // Send nothing again without a user signed in
+        keepCsrf("");
+        const none = answers(
+            [403, { error: "forbidden" }],
+            [200, { address: "nora@example.com", csrf: "new" }],
+        );
+
+        await expect(api.remove(["a"])).rejects.toMatchObject({ status: 403 });
+        expect(none).toHaveBeenCalledTimes(2);
+    });
+
+    it("doesn't read the session again for a refused read", async () => {
+        const fetch = answers([403, { error: "forbidden" }]);
+        keepCsrf("old", "nora@example.com");
+
+        await expect(api.counts()).rejects.toMatchObject({ status: 403 });
+        expect(fetch).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -141,6 +209,18 @@ describe("api", () => {
         expect(sent(fetch, 1).path).toBe("/api/conversations/a?trash=true");
     });
 
+    it("reads the emails of a conversation before one of them", async () => {
+        const fetch = answer(200, { thread: "a", messages: [], earlier: 0 });
+
+        await api.conversation("a", false, "a/3");
+        await api.conversation("a", true, "a-3");
+
+        expect(sent(fetch, 0).path).toBe("/api/conversations/a?before=a%2F3");
+        expect(sent(fetch, 1).path).toBe(
+            "/api/conversations/a?trash=true&before=a-3",
+        );
+    });
+
     it("changes emails and deletes them", async () => {
         const fetch = answer(200, { changed: 1 });
 
@@ -177,6 +257,56 @@ describe("api", () => {
             path: "/api/conversations/delete",
             method: "POST",
             body: { threads: ["t"] },
+        });
+    });
+
+    it("uploads a file as the body, sending it once more with a renewed token", async () => {
+        const fetch = answers(
+            [403, { error: "forbidden" }],
+            [200, { address: "nora@example.com", csrf: "new" }],
+            [
+                200,
+                {
+                    id: "u1",
+                    name: "a.txt",
+                    content_type: "text/plain",
+                    size: 1,
+                },
+            ],
+        );
+        keepCsrf("old", "nora@example.com");
+        const file = new File(["a"], "a b.txt", { type: "text/plain" });
+
+        expect(await api.upload(file)).toMatchObject({ id: "u1" });
+
+        const [path, init] = fetch.mock.calls[2] as unknown as [
+            string,
+            RequestInit,
+        ];
+        expect(path).toBe("/api/uploads?name=a%20b.txt");
+        expect(init.body).toBe(file);
+        expect((init.headers as Record<string, string>)["X-Mailsis-CSRF"]).toBe(
+            "new",
+        );
+    });
+
+    it("tells an upload refused, or to a server that can't be reached", async () => {
+        answers([400, { error: "uploads" }]);
+        const file = new File([""], "a.bin");
+
+        await expect(api.upload(file)).rejects.toEqual(
+            new ApiError(400, "uploads"),
+        );
+
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => {
+                throw new TypeError("Failed to fetch");
+            }),
+        );
+
+        await expect(api.upload(file)).rejects.toMatchObject({
+            code: "offline",
         });
     });
 

@@ -52,6 +52,14 @@ function Probe() {
             <output data-testid="shown">
                 {mail.conversation?.thread ?? ""}
             </output>
+            <output data-testid="emails">
+                {mail.conversation?.messages
+                    .map(
+                        (each) =>
+                            `${each.id}${each.seen ? "" : "*"}${each.starred ? "+" : ""}`,
+                    )
+                    .join(",") ?? ""}
+            </output>
             <output data-testid="info">{String(state.info)}</output>
             <output data-testid="fresh">{state.fresh.join(",")}</output>
             <output data-testid="counts">
@@ -63,6 +71,18 @@ function Probe() {
 }
 
 const text = (id: string) => screen.getByTestId(id).textContent;
+
+/**
+ * The bodies of the changes to conversations that were sent.
+ */
+const patches = (requests: ReturnType<typeof server>) =>
+    requests
+        .filter(
+            (request) =>
+                request.method === "PATCH" &&
+                request.path === "/api/conversations",
+        )
+        .map((request) => request.body);
 
 /**
  * A server whose inbox holds a, b and c, all read, with routes that can be
@@ -88,7 +108,13 @@ const server = (routes: Routes = {}, rows: Conversation[] = []) => {
             200,
             { thread: "c", messages: [message({ thread: "c" })] },
         ],
-        "PATCH /api/conversations": () => [200, { ids: ["a-1", "a-2"] }],
+        "PATCH /api/conversations": () => [
+            200,
+            {
+                ids: ["a-1", "a-2"],
+                folders: { "a-1": "inbox", "a-2": "inbox" },
+            },
+        ],
         "PATCH /api/messages": () => [200, { changed: 2 }],
         "POST /api/conversations/delete": () => [200, { deleted: 1 }],
         ...routes,
@@ -158,7 +184,7 @@ describe("MailProvider", () => {
             ),
         );
 
-        // What was read ahead shows at once, without asking again
+        // Show what was read ahead at once, without asking again
         const asked = requests.length;
         act(() => kept.mail!.step(1));
 
@@ -357,13 +383,13 @@ describe("MailProvider", () => {
                     ),
                 );
 
-        // The first page is there already, and nothing past the list is asked for
+        // Ask for neither the first page, there already, nor anything past the list
         act(() => kept.mail!.need(0, 99));
         act(() => kept.mail!.need(240, 400));
 
         await waitFor(() => expect(pages()).toEqual(["0", "200"]));
 
-        // A page that failed is asked for again, and one that came is not
+        // Ask again for a page that failed, and not for one that came
         act(() => kept.mail!.need(240, 249));
         await waitFor(() => expect(pages()).toEqual(["0", "200", "200"]));
         await waitFor(() => expect(text("rows")).toContain("t200"));
@@ -401,6 +427,45 @@ describe("MailProvider", () => {
             ).toBe(true),
         );
         await waitFor(() => expect(text("rows")).toContain("t100"));
+    });
+
+    it("asks again for the rows a push or a move left out of pages that came", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const requests = server({
+            "GET /api/conversations": (_, url) => {
+                const offset = Number(url.searchParams.get("offset"));
+                return [
+                    200,
+                    page(
+                        Array.from({ length: 100 }, (_, index) =>
+                            conversation(`t${offset + index}`),
+                        ),
+                        250,
+                    ),
+                ];
+            },
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toContain("t0,"));
+        const asked = (offset: number) =>
+            requests.filter((request) =>
+                request.path.includes(`offset=${offset}&`),
+            ).length;
+        act(() => kept.mail!.need(150, 160));
+        await waitFor(() => expect(text("rows")).toContain("t150"));
+
+        // Ask again for the second page, as a push brings the first alone
+        act(() => FakeEventSource.sources[0].emit("mail"));
+        await waitFor(() => expect(text("rows")).not.toContain("t150"));
+        act(() => kept.mail!.need(150, 160));
+        await waitFor(() => expect(asked(100)).toBe(2));
+        await waitFor(() => expect(text("rows")).toContain("t150"));
+
+        // Shift a hole into the end of the second page with a row that leaves
+        act(() => kept.mail!.archive("t0"));
+        act(() => kept.mail!.need(199, 199));
+        await waitFor(() => expect(asked(100)).toBe(3));
     });
 
     it("steps through the conversations", async () => {
@@ -480,6 +545,33 @@ describe("MailProvider", () => {
         expect(text("toast")).toBe("The email couldn't be moved. Try again.");
     });
 
+    it("puts the row back, without a word, when nothing of it moved", async () => {
+        server({
+            "PATCH /api/conversations": () => [200, { ids: [], folders: {} }],
+        });
+        await ready();
+
+        act(() => kept.mail!.archive("b"));
+
+        expect(text("rows")).toBe("a,c");
+        await waitFor(() => expect(text("rows")).toBe("a,b,c"));
+        expect(text("toast")).toBe("");
+    });
+
+    it("undoes a move on its rows alone, keeping what changed since", async () => {
+        server();
+        await ready();
+        act(() => kept.mail!.archive("a"));
+        await waitFor(() => expect(text("toast")).toBe("Archived"));
+
+        act(() => kept.mail!.toggleStar("c"));
+        act(() => kept.toast!.toast!.undo!());
+
+        expect(text("rows")).toBe("a,b,c");
+        expect(text("flags")).toBe(",,s");
+        expect(text("chosen")).toBe("a null a");
+    });
+
     it("moves back to the inbox what is read later from Later", async () => {
         const requests = server();
         await ready();
@@ -495,11 +587,23 @@ describe("MailProvider", () => {
         ).toEqual({ threads: ["c"], from: "later", folder: "inbox" });
     });
 
-    it("undoes a move from a search back to the folder of the conversation", async () => {
-        const requests = server({}, [
-            conversation("a", {}, { folder: "later" }),
-            conversation("b"),
-        ]);
+    it("undoes a move from a search back to the folder of each email", async () => {
+        const requests = server(
+            {
+                "PATCH /api/conversations": () => [
+                    200,
+                    {
+                        ids: ["a-1", "a-2", "a-3"],
+                        folders: {
+                            "a-1": "later",
+                            "a-2": "sent",
+                            "a-3": "later",
+                        },
+                    },
+                ],
+            },
+            [conversation("a", {}, { folder: "later" }), conversation("b")],
+        );
         renderProvider();
         await waitFor(() => expect(text("rows")).toBe("a,b"));
         act(() => kept.mail!.go({ folder: "inbox", query: "menu" }));
@@ -510,10 +614,14 @@ describe("MailProvider", () => {
         act(() => kept.toast!.toast!.undo!());
 
         await waitFor(() =>
-            expect(requests.at(-2)?.body).toEqual({
-                ids: ["a-1", "a-2"],
-                folder: "later",
-            }),
+            expect(
+                requests
+                    .filter((request) => request.path === "/api/messages")
+                    .map((request) => request.body),
+            ).toEqual([
+                { ids: ["a-1", "a-3"], folder: "later" },
+                { ids: ["a-2"], folder: "sent" },
+            ]),
         );
         expect(
             requests.find(
@@ -587,6 +695,21 @@ describe("MailProvider", () => {
         expect(text("toast")).toBe("The email couldn't be deleted. Try again.");
     });
 
+    it("puts back what the trash had nothing of to delete", async () => {
+        server({
+            "POST /api/conversations/delete": () => [200, { deleted: 0 }],
+        });
+        await ready();
+        act(() => kept.mail!.go({ folder: "trash", query: "" }));
+        await waitFor(() => expect(text("rows")).toBe("a,b,c"));
+
+        act(() => kept.mail!.trash("b"));
+
+        expect(text("rows")).toBe("a,c");
+        await waitFor(() => expect(text("rows")).toBe("a,b,c"));
+        expect(text("toast")).toBe("");
+    });
+
     it("moves to the trash from a search of the trash", async () => {
         server();
         await ready();
@@ -616,6 +739,23 @@ describe("MailProvider", () => {
         );
     });
 
+    it("keeps the conversation that shows unread once marked so", async () => {
+        const requests = server();
+        await ready();
+        await waitFor(() => expect(text("shown")).toBe("a"));
+
+        act(() => kept.mail!.toggleRead());
+
+        await waitFor(() =>
+            expect(patches(requests)).toEqual([
+                { threads: ["a"], seen: false },
+            ]),
+        );
+        await new Promise((resolve) => setTimeout(resolve));
+        expect(text("flags")).toBe("u,,");
+        expect(patches(requests)).toHaveLength(1);
+    });
+
     it("puts the read flag back when the server refuses it", async () => {
         server({
             "PATCH /api/conversations": () => [500, { error: "internal" }],
@@ -632,7 +772,9 @@ describe("MailProvider", () => {
         let refuse = false;
         server({
             "PATCH /api/conversations": () =>
-                refuse ? [500, { error: "internal" }] : [200, { ids: [] }],
+                refuse
+                    ? [500, { error: "internal" }]
+                    : [200, { ids: ["c-1"], folders: { "c-1": "inbox" } }],
         });
         await ready();
 
@@ -645,6 +787,103 @@ describe("MailProvider", () => {
 
         expect(text("flags")).toBe(",,");
         await waitFor(() => expect(text("flags")).toBe(",,s"));
+        expect(text("toast")).toBe("The change couldn't be saved. Try again.");
+    });
+
+    it("reads, flags and moves a conversation that has no row in the list, by its emails", async () => {
+        const requests = server({
+            "GET /api/conversations/x": () => [
+                200,
+                {
+                    thread: "x",
+                    messages: [
+                        message({ id: "x-1", thread: "x", seen: false }),
+                    ],
+                    earlier: 0,
+                },
+            ],
+        });
+        await ready();
+
+        act(() => kept.mail!.open("x"));
+
+        await waitFor(() => expect(text("emails")).toBe("x-1"));
+        expect(patches(requests)).toEqual([{ threads: ["x"], seen: true }]);
+
+        act(() => kept.mail!.toggleStar());
+        expect(text("emails")).toBe("x-1+");
+        act(() => kept.mail!.toggleRead());
+        expect(text("emails")).toBe("x-1*+");
+        act(() => kept.mail!.archive());
+
+        await waitFor(() => expect(text("toast")).toBe("Archived"));
+        expect(patches(requests).slice(1)).toEqual([
+            { threads: ["x"], starred: true },
+            { threads: ["x"], seen: false },
+            { threads: ["x"], folder: "archive" },
+        ]);
+        expect(text("rows")).toBe("a,b,c");
+    });
+
+    it("moves to the trash, rather than deletes, a conversation of the trash that has no row", async () => {
+        const requests = server({
+            "GET /api/conversations/x": () => [
+                200,
+                { thread: "x", messages: [message({ id: "x-1" })], earlier: 0 },
+            ],
+        });
+        await ready();
+        act(() => kept.mail!.go({ folder: "trash", query: "" }));
+        await waitFor(() => expect(text("rows")).toBe("a,b,c"));
+
+        act(() => kept.mail!.open("x"));
+        act(() => kept.mail!.trash());
+
+        await waitFor(() => expect(text("toast")).toBe("Moved to Trash"));
+        expect(patches(requests).at(-1)).toEqual({
+            threads: ["x"],
+            folder: "trash",
+        });
+    });
+
+    it("leaves the flags of a conversation that hasn't come yet alone", async () => {
+        const requests = server();
+        await ready();
+        act(() => kept.mail!.open("x"));
+
+        act(() => {
+            kept.mail!.toggleRead();
+            kept.mail!.toggleStar();
+        });
+
+        expect(patches(requests)).toEqual([]);
+    });
+
+    it("puts back the flags of a conversation away from the list when the server refuses them", async () => {
+        let refuse = false;
+        server({
+            "GET /api/conversations/x": () => [
+                200,
+                {
+                    thread: "x",
+                    messages: [message({ id: "x-1", seen: true })],
+                    earlier: 0,
+                },
+            ],
+            "PATCH /api/conversations": () =>
+                refuse
+                    ? [500, { error: "internal" }]
+                    : [200, { ids: ["x-1"], folders: {} }],
+        });
+        await ready();
+        act(() => kept.mail!.open("x"));
+        await waitFor(() => expect(text("emails")).toBe("x-1"));
+
+        refuse = true;
+        act(() => kept.mail!.toggleStar());
+
+        expect(text("emails")).toBe("x-1+");
+        await waitFor(() => expect(text("emails")).toBe("x-1"));
         expect(text("toast")).toBe("The change couldn't be saved. Try again.");
     });
 
@@ -720,6 +959,61 @@ describe("MailProvider", () => {
         expect(started).toHaveLength(0);
     });
 
+    it("catches up with what was pushed while the stream was away", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const requests = server();
+        await ready();
+        const [source] = FakeEventSource.sources;
+        const pages = () =>
+            requests.filter((request) =>
+                request.path.startsWith("/api/conversations?"),
+            ).length;
+        const before = pages();
+
+        act(() => source.emit("open"));
+        expect(pages()).toBe(before);
+        act(() => source.emit("open"));
+
+        await waitFor(() => expect(pages()).toBe(before + 1));
+    });
+
+    it("reads the conversation that shows again after a push, showing it until it comes", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        let starred = false;
+        const requests = server({
+            "GET /api/conversations/a": () => [
+                200,
+                {
+                    thread: "a",
+                    messages: [
+                        message({
+                            id: "a-1",
+                            thread: "a",
+                            seen: true,
+                            starred,
+                        }),
+                    ],
+                    earlier: 0,
+                },
+            ],
+        });
+        await ready();
+        await waitFor(() => expect(text("emails")).toBe("a-1"));
+
+        starred = true;
+        act(() => FakeEventSource.sources[0].emit("mail"));
+
+        expect(text("emails")).toBe("a-1");
+        await waitFor(() => expect(text("emails")).toBe("a-1+"));
+        expect(
+            requests.filter(
+                (request) => request.path === "/api/conversations/a",
+            ),
+        ).toHaveLength(2);
+    });
+
     it("signs out when a push finds the session ended", async () => {
         vi.stubGlobal("EventSource", FakeEventSource);
         FakeEventSource.sources = [];
@@ -750,6 +1044,111 @@ describe("MailProvider", () => {
         }).catch(() => undefined);
         expect(text("shown")).toBe("");
         expect(text("toast")).toBe("");
+    });
+
+    it("brings the older emails of the conversation that shows, once, and keeps them when it is read again", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const requests = server({
+            "GET /api/conversations/a": (_, url) =>
+                url.searchParams.get("before") === "a-3"
+                    ? [
+                          200,
+                          {
+                              thread: "a",
+                              messages: [
+                                  message({
+                                      id: "a-1",
+                                      thread: "a",
+                                      seen: true,
+                                  }),
+                                  message({
+                                      id: "a-2",
+                                      thread: "a",
+                                      seen: true,
+                                  }),
+                              ],
+                              earlier: 0,
+                          },
+                      ]
+                    : [
+                          200,
+                          {
+                              thread: "a",
+                              messages: [
+                                  message({
+                                      id: "a-3",
+                                      thread: "a",
+                                      seen: true,
+                                  }),
+                              ],
+                              earlier: 2,
+                          },
+                      ],
+        });
+        await ready();
+        await waitFor(() => expect(text("emails")).toBe("a-3"));
+        expect(kept.mail!.conversation?.earlier).toBe(2);
+
+        act(() => {
+            kept.mail!.earlier();
+            kept.mail!.earlier();
+        });
+
+        await waitFor(() => expect(text("emails")).toBe("a-1,a-2,a-3"));
+        expect(kept.mail!.conversation?.earlier).toBe(0);
+        const older = () =>
+            requests.filter((request) => request.path.includes("before="));
+        expect(older()).toHaveLength(1);
+        expect(older()[0].path).toBe("/api/conversations/a?before=a-3");
+
+        act(() => kept.mail!.earlier());
+        expect(older()).toHaveLength(1);
+
+        // Keep the emails brought before when it is read again with its newest alone
+        act(() => FakeEventSource.sources[0].emit("mail"));
+        await waitFor(() =>
+            expect(
+                requests.filter(
+                    (request) => request.path === "/api/conversations/a",
+                ),
+            ).toHaveLength(2),
+        );
+        expect(text("emails")).toBe("a-1,a-2,a-3");
+        expect(kept.mail!.conversation?.earlier).toBe(0);
+    });
+
+    it("tells when the older emails can't be read", async () => {
+        server({
+            "GET /api/conversations/a": (_, url) =>
+                url.searchParams.has("before")
+                    ? [500, { error: "internal" }]
+                    : [
+                          200,
+                          {
+                              thread: "a",
+                              messages: [
+                                  message({
+                                      id: "a-3",
+                                      thread: "a",
+                                      seen: true,
+                                  }),
+                              ],
+                              earlier: 2,
+                          },
+                      ],
+        });
+        await ready();
+        await waitFor(() => expect(text("emails")).toBe("a-3"));
+
+        act(() => kept.mail!.earlier());
+
+        await waitFor(() =>
+            expect(text("toast")).toBe(
+                "Mailsis can't be reached. Check your connection.",
+            ),
+        );
+        expect(text("emails")).toBe("a-3");
     });
 
     it("is only read inside its provider", () => {

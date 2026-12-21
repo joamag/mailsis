@@ -79,6 +79,7 @@ export function message(overrides: Partial<MessageView> = {}): MessageView {
         route: { rule: 'domain = "example.com"', handler: "file_storage" },
         signed: null,
         deliveries: [],
+        reply_to: [],
         ...overrides,
     };
 }

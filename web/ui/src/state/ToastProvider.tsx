@@ -19,6 +19,10 @@ export const TOAST_TIME = 6000;
 export type Toast = {
     text: string;
     undo?: () => void;
+    /**
+     * How long it shows, in milliseconds, when not the usual time.
+     */
+    time?: number;
 };
 
 type Toasting = {
@@ -41,18 +45,21 @@ type Props = {
 };
 
 /**
- * Holds the toast told last, which shows for six seconds.
+ * Holds the toast told last, which shows for six seconds, or for its own time.
  */
 export function ToastProvider({ children }: Props) {
     const [toast, setToast] = useState<Toast & { count: number }>();
 
     useEffect(() => {
         if (!toast) return;
-        const timer = window.setTimeout(() => setToast(undefined), TOAST_TIME);
+        const timer = window.setTimeout(
+            () => setToast(undefined),
+            toast.time ?? TOAST_TIME,
+        );
         return () => window.clearTimeout(timer);
     }, [toast]);
 
-    // Telling and dismissing never change, so that what depends on them
+    // Never change telling and dismissing, so that what depends on them
     // isn't done again each time a toast shows
     const tell = useCallback(
         (next: Toast) =>

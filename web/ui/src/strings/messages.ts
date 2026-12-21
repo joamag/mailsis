@@ -179,6 +179,8 @@ export const messages = {
         },
         noSubject: "(no subject)",
         justNow: "Just now",
+        earlier: (count: number) =>
+            `${count} earlier email${count === 1 ? "" : "s"}`,
         row: (subject: string, from: string, unread: boolean) =>
             `Open ${subject}, from ${from}${unread ? ", unread" : ""}`,
         toolbar: {
@@ -297,6 +299,12 @@ export const messages = {
         tooLarge: (name: string) => `${name} is too large to attach.`,
         uploadFailed: (name: string) =>
             `${name} couldn't be attached. Try again.`,
+        tooManyFiles:
+            "Too many files are waiting to be sent. Send or remove some first.",
+        uploading: "Wait for the files to finish attaching",
+        filesTooLarge: "The files are too large to send together.",
+        fileGone: "A file of this email is gone. Attach it again.",
+        notSaved: "The draft couldn't be saved. Trying again.",
     },
     reply: {
         modes: {

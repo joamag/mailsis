@@ -184,7 +184,7 @@ export function MessageList({
         Math.ceil((view.top + view.height - above) / height) + AHEAD,
     );
 
-    // The size of the list is followed as the window changes
+    // Follow the size of the list as the window changes
     useLayoutEffect(() => {
         const element = scroller.current;
         if (!element) return;
@@ -200,20 +200,20 @@ export function MessageList({
         return () => observer.disconnect();
     }, []);
 
-    // The first rows come in one after the other, once
+    // Bring the first rows in one after the other, once
     useEffect(() => {
         if (!intro || !ready) return;
         const timer = window.setTimeout(() => setIntro(false), INTRO_TIME);
         return () => window.clearTimeout(timer);
     }, [intro, ready]);
 
-    // The rows in view that haven't come yet are asked for
+    // Ask for the rows in view that haven't come yet
     useEffect(() => {
         if (rows.slice(first, last + 1).some((row) => !row))
             onNeed(first, last);
     }, [rows, first, last, onNeed]);
 
-    // The chosen row is kept in view as it moves
+    // Keep the chosen row in view as it moves
     useEffect(() => {
         const element = scroller.current;
         if (!element || chosen < 0) return;

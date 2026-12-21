@@ -61,6 +61,11 @@ describe("messages.mail", () => {
         expect(messages.mail.and(names)).toBe(text);
     });
 
+    it("counts the older emails of a conversation", () => {
+        expect(messages.mail.earlier(1)).toBe("1 earlier email");
+        expect(messages.mail.earlier(12)).toBe("12 earlier emails");
+    });
+
     it("says who else an email went to", () => {
         expect(messages.mail.to(["you", "Sofia Marchetti", "Ravi Menon"])).toBe(
             "to you, Sofia Marchetti and Ravi Menon",

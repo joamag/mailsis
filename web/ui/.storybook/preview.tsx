@@ -20,7 +20,7 @@ const preview: Preview = {
     },
     decorators: [
         (Story, context) => {
-            // The theme is a class on the root, as the app sets it.
+            // Set the theme as a class on the root, as the app does.
             document.documentElement.className = context.globals.theme;
             return <Story />;
         },

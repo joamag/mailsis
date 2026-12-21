@@ -69,7 +69,7 @@ export function ReplyBox({
     const open = draft && !draft.folded;
     const words = messages.reply;
 
-    // The editor grows with its text, and takes the cursor as it opens
+    // Grow the editor with its text, and give it the cursor as it opens
     useLayoutEffect(() => {
         const element = body.current;
         if (!element) return;
@@ -86,7 +86,7 @@ export function ReplyBox({
             const end = body.current.value.length;
             body.current.setSelectionRange(end, end);
         }
-        // Only when the box opens or its mode changes
+        // Run only when the box opens or its mode changes
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open, draft?.mode]);
 

@@ -66,7 +66,7 @@ describe("SessionProvider", () => {
             "signedIn nora@example.com",
         );
 
-        // The CSRF token of the session is sent with the changes that follow
+        // Send the CSRF token of the session with the changes that follow
         await act(() => kept.session!.signOut());
 
         expect(screen.getByRole("status")).toHaveTextContent("signedOut");

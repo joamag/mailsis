@@ -36,7 +36,7 @@ export function ViewSwitch({
     const thumb = useRef<HTMLElement>(null);
     const track = useRef<HTMLDivElement>(null);
 
-    // The thumb moves by a transform to the chosen view, whatever its width
+    // Move the thumb by a transform to the chosen view, whatever its width
     useLayoutEffect(() => {
         const button = track.current?.querySelector<HTMLElement>(
             "[aria-pressed=true]",

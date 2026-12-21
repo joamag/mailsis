@@ -31,19 +31,51 @@ export class ApiError extends Error {
 let csrf = "";
 
 /**
- * Keeps the CSRF token of the session, told by the server when signing in.
+ * The address of the user the token belongs to.
  */
-export function keepCsrf(token: string) {
+let owner = "";
+
+/**
+ * Keeps the CSRF token of the session, told by the server when signing in,
+ * and the address of its user.
+ */
+export function keepCsrf(token: string, address = "") {
     csrf = token;
+    owner = address;
 }
 
 /**
- * Sends a request to the API, as JSON, and reads its answer as JSON.
+ * Reads the CSRF token of the session again, as signing in from another
+ * tab gives the session a new one, telling whether it is still the same
+ * user's, whose changes may then be sent again.
+ */
+async function renewCsrf() {
+    const session = await request<SessionView>("GET", "/api/session");
+    if (!owner || session.address !== owner) return false;
+    csrf = session.csrf;
+    return true;
+}
+
+/**
+ * Reads the answer of a request, throwing the error it is when refused.
+ */
+async function answerOf<T>(response: Response): Promise<T> {
+    if (!response.ok) {
+        const answer = await response.json().catch(() => ({}));
+        throw new ApiError(response.status, answer.error ?? "unknown");
+    }
+    return response.json() as Promise<T>;
+}
+
+/**
+ * Sends a request to the API, as JSON, and reads its answer as JSON. A
+ * change refused for its CSRF token is sent once more with a renewed one.
  */
 async function request<T>(
     method: string,
     path: string,
     body?: unknown,
+    renew = true,
 ): Promise<T> {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -59,11 +91,10 @@ async function request<T>(
     } catch {
         throw new ApiError(0, "offline");
     }
-    if (!response.ok) {
-        const answer = await response.json().catch(() => ({}));
-        throw new ApiError(response.status, answer.error ?? "unknown");
+    if (response.status === 403 && method !== "GET" && renew) {
+        if (await renewCsrf()) return request<T>(method, path, body, false);
     }
-    return response.json() as Promise<T>;
+    return answerOf<T>(response);
 }
 
 /**
@@ -116,11 +147,16 @@ export const api = {
         }
         return request<ConversationPage>("GET", `/api/conversations?${params}`);
     },
-    conversation: (thread: string, trash = false) =>
-        request<ConversationView>(
+    conversation: (thread: string, trash = false, before?: string) => {
+        const params = new URLSearchParams();
+        if (trash) params.set("trash", "true");
+        if (before) params.set("before", before);
+        const query = String(params);
+        return request<ConversationView>(
             "GET",
-            `/api/conversations/${encodeURIComponent(thread)}${trash ? "?trash=true" : ""}`,
-        ),
+            `/api/conversations/${encodeURIComponent(thread)}${query ? `?${query}` : ""}`,
+        );
+    },
     update: (ids: string[], change: Change) =>
         request<{ changed: number }>("PATCH", "/api/messages", {
             ids,
@@ -132,10 +168,14 @@ export const api = {
         threads: string[],
         change: Change & { from?: Folder },
     ) =>
-        request<{ ids: string[] }>("PATCH", "/api/conversations", {
-            threads,
-            ...change,
-        }),
+        request<{ ids: string[]; folders: Record<string, Folder> }>(
+            "PATCH",
+            "/api/conversations",
+            {
+                threads,
+                ...change,
+            },
+        ),
     removeConversations: (threads: string[]) =>
         request<{ deleted: number }>("POST", "/api/conversations/delete", {
             threads,
@@ -143,7 +183,7 @@ export const api = {
     draft: () => request<{ draft: unknown }>("GET", "/api/draft"),
     saveDraft: (draft: unknown) => request<object>("PUT", "/api/draft", draft),
     dropDraft: () => request<object>("DELETE", "/api/draft"),
-    upload: async (file: File) => {
+    upload: async (file: File, renew = true): Promise<Upload> => {
         const response = await fetch(
             `/api/uploads?name=${encodeURIComponent(file.name)}`,
             {
@@ -158,16 +198,19 @@ export const api = {
         ).catch(() => {
             throw new ApiError(0, "offline");
         });
-        if (!response.ok) {
-            const answer = await response.json().catch(() => ({}));
-            throw new ApiError(response.status, answer.error ?? "unknown");
+        if (response.status === 403 && renew && (await renewCsrf())) {
+            return api.upload(file, false);
         }
-        return (await response.json()) as Upload;
+        return answerOf<Upload>(response);
     },
     dropUpload: (id: string) =>
         request<object>("DELETE", `/api/uploads/${encodeURIComponent(id)}`),
     send: (outgoing: Outgoing) =>
-        request<{ id: string; send_at: number }>("POST", "/api/send", outgoing),
+        request<{ id: string; send_at: number; wait: number }>(
+            "POST",
+            "/api/send",
+            outgoing,
+        ),
     undo: (id: string) =>
         request<object>("POST", `/api/send/${encodeURIComponent(id)}/undo`),
     person: (address: string, thread?: string) =>
