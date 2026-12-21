@@ -315,7 +315,7 @@ pub async fn build_router(
         let transformers = rule_config
             .transformers
             .as_ref()
-            .map(|t| build_transformers(t, &config.hostname));
+            .map(|configs| build_transformers(configs, &config.hostname));
         let transformers = match transformers {
             Some(fut) => fut.await,
             None => Vec::new(),

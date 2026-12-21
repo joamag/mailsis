@@ -80,8 +80,9 @@ impl Backend {
 
 /// A statement of a [`Migration`].
 enum Statement {
-    /// SQL that runs as it is on every backend.
-    All(&'static str),
+    /// A table, whose `TEXT` columns are `MEDIUMTEXT` on MySQL, where `TEXT`
+    /// holds 64 KB at most, and whose text takes every character there.
+    Table(&'static str),
 
     /// An index with a name, a table and its columns, written in the way
     /// each backend accepts, as MySQL has no `IF NOT EXISTS` for indexes.
@@ -92,7 +93,13 @@ impl Statement {
     /// Returns the SQL of this statement for the given backend.
     fn sql(&self, backend: Backend) -> String {
         match self {
-            Statement::All(sql) => sql.to_string(),
+            Statement::Table(sql) => match backend {
+                Backend::MySql => format!(
+                    "{} CHARACTER SET utf8mb4",
+                    sql.replace(" TEXT ", " MEDIUMTEXT ")
+                ),
+                _ => sql.to_string(),
+            },
             Statement::Index(name, table, columns) => match backend {
                 Backend::MySql => format!("CREATE INDEX {name} ON {table} ({columns})"),
                 _ => format!("CREATE INDEX IF NOT EXISTS {name} ON {table} ({columns})"),
@@ -116,7 +123,7 @@ struct Migration {
 const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
     statements: &[
-        Statement::All(
+        Statement::Table(
             "CREATE TABLE IF NOT EXISTS messages (\
                 account VARCHAR(255) NOT NULL, \
                 id VARCHAR(255) NOT NULL, \
@@ -158,14 +165,14 @@ const MIGRATIONS: &[Migration] = &[Migration {
             "messages",
             "account, seen, folder, kind, thread",
         ),
-        Statement::All(
+        Statement::Table(
             "CREATE TABLE IF NOT EXISTS profiles (\
                 address VARCHAR(255) NOT NULL, \
                 name VARCHAR(255) NOT NULL, \
                 created BIGINT NOT NULL, \
                 PRIMARY KEY (address))",
         ),
-        Statement::All(
+        Statement::Table(
             "CREATE TABLE IF NOT EXISTS sessions (\
                 token VARCHAR(64) NOT NULL, \
                 address VARCHAR(255) NOT NULL, \
@@ -174,14 +181,14 @@ const MIGRATIONS: &[Migration] = &[Migration {
                 expires BIGINT NOT NULL, \
                 PRIMARY KEY (token))",
         ),
-        Statement::All(
+        Statement::Table(
             "CREATE TABLE IF NOT EXISTS drafts (\
                 account VARCHAR(255) NOT NULL, \
                 data TEXT NOT NULL, \
                 updated BIGINT NOT NULL, \
                 PRIMARY KEY (account))",
         ),
-        Statement::All(
+        Statement::Table(
             "CREATE TABLE IF NOT EXISTS uploads (\
                 id VARCHAR(64) NOT NULL, \
                 account VARCHAR(255) NOT NULL, \
@@ -191,7 +198,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
                 created BIGINT NOT NULL, \
                 PRIMARY KEY (id))",
         ),
-        Statement::All(
+        Statement::Table(
             "CREATE TABLE IF NOT EXISTS outbox (\
                 id VARCHAR(64) NOT NULL, \
                 account VARCHAR(255) NOT NULL, \
@@ -202,7 +209,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
                 PRIMARY KEY (id))",
         ),
         Statement::Index("outbox_due", "outbox", "state, send_at"),
-        Statement::All(
+        Statement::Table(
             "CREATE TABLE IF NOT EXISTS deliveries (\
                 id VARCHAR(64) NOT NULL, \
                 account VARCHAR(255) NOT NULL, \
@@ -275,6 +282,15 @@ impl Database {
         placeholders(self.backend, query)
     }
 
+    /// Returns the query that writes a row of `table` with `columns`, bound
+    /// in that order: a new row is inserted, and a row with the same `keys`
+    /// gets the other columns when `replace`, or is left as it is otherwise,
+    /// in the one statement that keeps two writers at once from failing.
+    pub fn upsert(&self, table: &str, columns: &[&str], keys: &[&str], replace: bool) -> String {
+        self.sql(&upsert(self.backend, table, columns, keys, replace))
+            .into_owned()
+    }
+
     /// Returns the version of the schema, `0` for an empty database.
     pub async fn version(&self) -> DatabaseResult<i64> {
         sqlx::query("CREATE TABLE IF NOT EXISTS mailsis_schema (version BIGINT NOT NULL)")
@@ -293,7 +309,10 @@ impl Database {
     /// version recorded by the other process covers it.
     pub async fn migrate(&self) -> DatabaseResult<()> {
         let current = self.version().await?;
-        for migration in MIGRATIONS.iter().filter(|m| m.version > current) {
+        for migration in MIGRATIONS
+            .iter()
+            .filter(|migration| migration.version > current)
+        {
             for statement in migration.statements {
                 let sql = statement.sql(self.backend);
                 if let Err(error) = sqlx::query(&sql).execute(&self.pool).await {
@@ -312,6 +331,68 @@ impl Database {
             info!(version = migration.version, "Database migrated");
         }
         Ok(())
+    }
+}
+
+/// Writes the query of [`Database::upsert`] for the given backend, with `?`
+/// placeholders.
+fn upsert(backend: Backend, table: &str, columns: &[&str], keys: &[&str], replace: bool) -> String {
+    let insert = format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        columns.join(", "),
+        in_list(columns.len())
+    );
+    let others: Vec<&&str> = columns
+        .iter()
+        .filter(|column| !keys.contains(column))
+        .collect();
+    let set = |assign: fn(&str) -> String| {
+        others
+            .iter()
+            .map(|column| assign(column))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match backend {
+        Backend::MySql if replace && !others.is_empty() => format!(
+            "{insert} ON DUPLICATE KEY UPDATE {}",
+            set(|column| format!("{column} = VALUES({column})"))
+        ),
+        Backend::MySql => format!("{insert} ON DUPLICATE KEY UPDATE {0} = {0}", keys[0]),
+        _ if replace && !others.is_empty() => format!(
+            "{insert} ON CONFLICT ({}) DO UPDATE SET {}",
+            keys.join(", "),
+            set(|column| format!("{column} = excluded.{column}"))
+        ),
+        _ => format!("{insert} ON CONFLICT ({}) DO NOTHING", keys.join(", ")),
+    }
+}
+
+/// Returns `count` placeholders separated by commas, for an `IN (...)` list.
+pub fn in_list(count: usize) -> String {
+    let mut result = String::with_capacity(count * 3);
+    for index in 0..count {
+        if index > 0 {
+            result.push_str(", ");
+        }
+        result.push('?');
+    }
+    result
+}
+
+/// Resolves the file of a SQLite URL against `root` when its path is
+/// relative, as the other paths of the configuration are, so that every
+/// server finds the same file wherever it is started; other URLs are
+/// returned as they are.
+pub fn resolve_url(url: &str, root: &Path) -> String {
+    let Some(path) = sqlite_path(url).filter(|path| path.is_relative()) else {
+        return url.to_string();
+    };
+    let query = url.split_once('?').map(|(_, query)| query);
+    let resolved = root.join(path);
+    match query {
+        Some(query) => format!("sqlite://{}?{query}", resolved.display()),
+        None => format!("sqlite://{}", resolved.display()),
     }
 }
 
@@ -483,6 +564,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_upsert() {
+        let temp_dir = TempDir::new().unwrap();
+        let database = test_database(&temp_dir).await;
+        sqlx::query("CREATE TABLE t (a VARCHAR(8) NOT NULL, b BIGINT NOT NULL, PRIMARY KEY (a))")
+            .execute(database.pool())
+            .await
+            .unwrap();
+        let write = |b: i64, replace: bool| {
+            let sql = database.upsert("t", &["a", "b"], &["a"], replace);
+            let pool = database.pool().clone();
+            async move {
+                sqlx::query(&sql)
+                    .bind("x")
+                    .bind(b)
+                    .execute(&pool)
+                    .await
+                    .unwrap()
+                    .rows_affected()
+            }
+        };
+        let read = || async {
+            sqlx::query("SELECT b FROM t WHERE a = 'x'")
+                .fetch_one(database.pool())
+                .await
+                .unwrap()
+                .try_get::<i64, _>(0)
+                .unwrap()
+        };
+
+        assert_eq!(write(1, false).await, 1);
+        assert_eq!(read().await, 1);
+
+        // A row that exists is kept, or replaced when asked
+        assert_eq!(write(2, false).await, 0);
+        assert_eq!(read().await, 1);
+        assert_eq!(write(3, true).await, 1);
+        assert_eq!(read().await, 3);
+    }
+
+    #[tokio::test]
     async fn test_version_empty() {
         let temp_dir = TempDir::new().unwrap();
         let database = test_database(&temp_dir).await;
@@ -562,7 +683,72 @@ mod tests {
             index.sql(Backend::Postgres),
             "CREATE INDEX IF NOT EXISTS a_b ON a (b, c)"
         );
-        assert_eq!(Statement::All("SELECT 1").sql(Backend::MySql), "SELECT 1");
+
+        // Text takes every character on MySQL, beyond the 64 KB of TEXT
+        let table = Statement::Table("CREATE TABLE t (a TEXT NOT NULL)");
+        assert_eq!(
+            table.sql(Backend::MySql),
+            "CREATE TABLE t (a MEDIUMTEXT NOT NULL) CHARACTER SET utf8mb4"
+        );
+        assert_eq!(
+            table.sql(Backend::Postgres),
+            "CREATE TABLE t (a TEXT NOT NULL)"
+        );
+    }
+
+    #[test]
+    fn test_upsert_sql() {
+        assert_eq!(
+            upsert(Backend::Sqlite, "t", &["a", "b", "c"], &["a"], true),
+            "INSERT INTO t (a, b, c) VALUES (?, ?, ?) ON CONFLICT (a) \
+             DO UPDATE SET b = excluded.b, c = excluded.c"
+        );
+        assert_eq!(
+            upsert(Backend::Postgres, "t", &["a", "b"], &["a", "b"], true),
+            "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a, b) DO NOTHING"
+        );
+        assert_eq!(
+            upsert(Backend::Postgres, "t", &["a", "b"], &["a"], false),
+            "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a) DO NOTHING"
+        );
+        assert_eq!(
+            upsert(Backend::MySql, "t", &["a", "b", "c"], &["a"], true),
+            "INSERT INTO t (a, b, c) VALUES (?, ?, ?) \
+             ON DUPLICATE KEY UPDATE b = VALUES(b), c = VALUES(c)"
+        );
+        assert_eq!(
+            upsert(Backend::MySql, "t", &["a", "b"], &["a"], false),
+            "INSERT INTO t (a, b) VALUES (?, ?) ON DUPLICATE KEY UPDATE a = a"
+        );
+    }
+
+    #[test]
+    fn test_in_list() {
+        assert_eq!(in_list(0), "");
+        assert_eq!(in_list(1), "?");
+        assert_eq!(in_list(3), "?, ?, ?");
+    }
+
+    #[test]
+    fn test_resolve_url() {
+        let root = Path::new("/srv/mailsis");
+        assert_eq!(
+            resolve_url("sqlite://mailbox/mailsis.db?mode=rwc", root),
+            "sqlite:///srv/mailsis/mailbox/mailsis.db?mode=rwc"
+        );
+        assert_eq!(
+            resolve_url("sqlite:mailsis.db", root),
+            "sqlite:///srv/mailsis/mailsis.db"
+        );
+
+        // Absolute paths, memory and the other databases are left as they are
+        for url in [
+            "sqlite:///var/lib/mailsis.db",
+            "sqlite::memory:",
+            "postgres://host/db",
+        ] {
+            assert_eq!(resolve_url(url, root), url);
+        }
     }
 
     #[test]

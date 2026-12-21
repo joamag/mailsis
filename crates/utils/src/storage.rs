@@ -157,8 +157,11 @@ impl StorageEngine for FileStorageEngine {
         let user_dir = self.user_path(&message.to);
         fs::create_dir_all(&user_dir).await?;
 
+        // Write to a hidden file and move it into place once complete, so that
+        // a watcher or a sync never reads a message that is half written
         let file_path = self.message_path(&message.to, &message.message_id);
-        let mut file = File::create(&file_path).await?;
+        let partial_path = user_dir.join(format!(".{}.partial", message.message_id));
+        let mut file = File::create(&partial_path).await?;
 
         // Add minimal headers if not a valid MIME message
         if !message.has_headers() {
@@ -171,6 +174,8 @@ impl StorageEngine for FileStorageEngine {
         }
         file.write_all(message.raw().as_bytes()).await?;
         file.flush().await?;
+        drop(file);
+        fs::rename(&partial_path, &file_path).await?;
 
         // Store metadata if enabled
         if self.store_metadata {
@@ -199,8 +204,9 @@ impl StorageEngine for FileStorageEngine {
     async fn list(&self, user: &str) -> StorageResult<Vec<String>> {
         let user_dir = self.user_path(user);
 
-        // Return empty list if directory doesn't exist
-        if !user_dir.exists() {
+        // Return empty list if directory doesn't exist, and fail when it
+        // can't be told, rather than take every message for gone
+        if !fs::try_exists(&user_dir).await? {
             return Ok(Vec::new());
         }
 
@@ -371,6 +377,13 @@ mod tests {
 
         assert!(content.contains("Hello, World!"));
         assert!(content.contains("From: sender@example.com"));
+
+        // Only the complete file is left, moved into place
+        let names: Vec<String> = std::fs::read_dir(temp_dir.path().join("recipient_example_com"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec![format!("{message_id}.eml")]);
     }
 
     #[tokio::test]
@@ -396,6 +409,17 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert!(messages.contains(&id1));
         assert!(messages.contains(&id2));
+
+        // A message still being written isn't listed
+        std::fs::write(
+            temp_dir
+                .path()
+                .join("user_example_com")
+                .join(".id3.partial"),
+            "Half",
+        )
+        .unwrap();
+        assert_eq!(engine.list("user@example.com").await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -432,6 +456,17 @@ mod tests {
 
         let messages = engine.list("nonexistent@example.com").await.unwrap();
         assert!(messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_list_unreachable() {
+        let temp_dir = TempDir::new().unwrap();
+        let base = temp_dir.path().join("mailbox");
+        std::fs::write(&base, "not a folder").unwrap();
+        let engine = FileStorageEngine::without_metadata(base);
+
+        // A folder that can't be told apart from a missing one is an error
+        assert!(engine.list("user@example.com").await.is_err());
     }
 
     #[tokio::test]

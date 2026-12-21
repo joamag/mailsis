@@ -1,8 +1,9 @@
 use std::{error::Error, path::PathBuf, sync::Arc};
 
 use mailsis_utils::{
-    get_crate_root, load_config, uid_fetch_range_str, AuthEngine, Database, FileStorageEngine,
-    Folder, KindRule, Mailbox, MailboxConfig, MemoryAuthEngine, MessageEntry, StorageEngine,
+    get_crate_root, load_config, resolve_url, uid_fetch_range_str, AuthEngine, Database,
+    FileStorageEngine, Folder, KindRule, Mailbox, MailboxConfig, MemoryAuthEngine, MessageEntry,
+    StorageEngine,
 };
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
@@ -593,7 +594,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let storage_engine = Arc::new(FileStorageEngine::new(
         crate_root.join(&mailbox_config.path),
     ));
-    let database = Database::connect(&mailbox_config.database)
+    let database = Database::connect(&resolve_url(&mailbox_config.database, &crate_root))
         .await
         .map_err(|error| {
             error!(error = %error, "Failed to connect to the database");

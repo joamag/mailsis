@@ -31,22 +31,19 @@ impl Drafts {
 
     /// Keeps the draft of an account, in place of the one before.
     pub async fn save(&self, account: &str, data: &str, updated: i64) -> DataResult<()> {
-        let mut transaction = self.database.pool().begin().await?;
-        sqlx::query(&self.database.sql("DELETE FROM drafts WHERE account = ?"))
+        let sql = self.database.upsert(
+            "drafts",
+            &["account", "data", "updated"],
+            &["account"],
+            true,
+        );
+        sqlx::query(&sql)
             .bind(account)
-            .execute(&mut *transaction)
+            .bind(data)
+            .bind(updated)
+            .execute(self.database.pool())
             .await?;
-        sqlx::query(
-            &self
-                .database
-                .sql("INSERT INTO drafts (account, data, updated) VALUES (?, ?, ?)"),
-        )
-        .bind(account)
-        .bind(data)
-        .bind(updated)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await
+        Ok(())
     }
 
     /// Removes the draft of an account.
@@ -84,6 +81,20 @@ mod tests {
         assert_eq!(
             data.drafts.find("nora@example.com").await.unwrap(),
             Some(r#"{"body":"Cake"}"#.to_string())
+        );
+
+        // Two tabs saving at once leave one draft, the last one written
+        let (first, second) = tokio::join!(
+            data.drafts
+                .save("nora@example.com", r#"{"body":"Tea"}"#, 40),
+            data.drafts
+                .save("nora@example.com", r#"{"body":"Tea"}"#, 40)
+        );
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(
+            data.drafts.find("nora@example.com").await.unwrap(),
+            Some(r#"{"body":"Tea"}"#.to_string())
         );
     }
 

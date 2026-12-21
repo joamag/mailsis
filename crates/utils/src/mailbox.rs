@@ -25,8 +25,8 @@ use sqlx::{any::AnyRow, Row};
 use tracing::{debug, info, warn};
 
 use crate::{
-    determine_match_type, escape_like, extract_pattern, matches_address, Database, DatabaseError,
-    MatchType, StorageEngine, StorageError, TypeRuleConfig,
+    determine_match_type, escape_like, extract_pattern, in_list, matches_address, Database,
+    DatabaseError, MatchType, StorageEngine, StorageError, TypeRuleConfig,
 };
 
 /// Result type for mailbox operations.
@@ -86,6 +86,12 @@ const SEARCH_LENGTH: usize = 16000;
 /// Most characters kept in the short text columns.
 const SHORT_LENGTH: usize = 255;
 
+/// Most characters kept of a subject, as long as a line of a header can be.
+const SUBJECT_LENGTH: usize = 998;
+
+/// Most people kept of each of the To and Cc headers.
+const PEOPLE: usize = 100;
+
 /// Most words of a search, the others are ignored.
 const SEARCH_WORDS: usize = 8;
 
@@ -101,6 +107,30 @@ const SYNC_BATCH: usize = 500;
 /// The columns of the `messages` table read into a [`MessageEntry`].
 const COLUMNS: &str = "id, folder, seen, starred, message_date, from_name, from_address, \
     to_list, cc_list, subject, preview, size, files, message_id, thread, kind, automatic";
+
+/// Columns of the `messages` table written by [`Mailbox::index_raw`] and
+/// [`Mailbox::sync`], in the order they are bound.
+const COLUMNS_WRITTEN: &[&str] = &[
+    "account",
+    "id",
+    "folder",
+    "seen",
+    "starred",
+    "message_date",
+    "from_name",
+    "from_address",
+    "to_list",
+    "cc_list",
+    "subject",
+    "preview",
+    "size",
+    "files",
+    "message_id",
+    "thread",
+    "kind",
+    "automatic",
+    "search_text",
+];
 
 /// A value set on a column by [`Mailbox::update`].
 #[derive(Debug, Clone, Copy)]
@@ -284,8 +314,8 @@ impl MessageEntry {
             .from()
             .and_then(|address| address.first())
             .map(|addr| Person {
-                name: truncate(addr.name().unwrap_or_default().trim(), SHORT_LENGTH),
-                address: truncate(
+                name: clean(addr.name().unwrap_or_default().trim(), SHORT_LENGTH),
+                address: clean(
                     &addr.address().unwrap_or_default().to_lowercase(),
                     SHORT_LENGTH,
                 ),
@@ -293,7 +323,7 @@ impl MessageEntry {
             .unwrap_or_default();
         let to = people(message.to());
         let cc = people(message.cc());
-        let subject = message.subject().unwrap_or_default().trim().to_string();
+        let subject = clean(message.subject().unwrap_or_default().trim(), SUBJECT_LENGTH);
 
         let date = message
             .date()
@@ -306,9 +336,9 @@ impl MessageEntry {
             .body_text(0)
             .map(|text| text.into_owned())
             .unwrap_or_default();
-        let preview = truncate(&collapse(&text), PREVIEW_LENGTH);
+        let preview = clean(&collapse(&text), PREVIEW_LENGTH);
 
-        let message_id = truncate(message.message_id().unwrap_or_default(), SHORT_LENGTH);
+        let message_id = clean(message.message_id().unwrap_or_default(), SHORT_LENGTH);
         let references = ids(message.references());
         let mut parents = ids(message.in_reply_to());
         parents.extend(references.iter().rev().cloned());
@@ -337,7 +367,7 @@ impl MessageEntry {
         search_text.push_str(&subject);
         search_text.push(' ');
         search_text.push_str(&text);
-        let search_text = truncate(&collapse(&search_text).to_lowercase(), SEARCH_LENGTH);
+        let search_text = clean(&collapse(&search_text).to_lowercase(), SEARCH_LENGTH);
 
         ParsedMessage {
             entry: MessageEntry {
@@ -354,7 +384,7 @@ impl MessageEntry {
                 size: raw.len() as i64,
                 files: message.attachment_count() as i64,
                 message_id,
-                thread: truncate(&thread, SHORT_LENGTH),
+                thread: clean(&thread, SHORT_LENGTH),
                 kind,
                 automatic,
             },
@@ -503,9 +533,13 @@ impl<S: StorageEngine> Mailbox<S> {
     /// Brings the index of `account` in line with its stored emails, adding
     /// the new ones to the inbox, unread, and dropping the ones that are gone.
     ///
-    /// Files that can't be read are skipped, and tried again on the next sync.
+    /// Files that can't be read, and emails that the database refuses, are
+    /// skipped, and tried again on the next sync. When the storage holds
+    /// nothing of an account that the index holds, as when its folder can't
+    /// be reached for a while, the index is kept rather than emptied.
     pub async fn sync(&self, account: &str) -> MailboxResult<SyncResult> {
-        let stored: HashSet<String> = self.storage.list(account).await?.into_iter().collect();
+        // Read the index before the files, so that an email indexed meanwhile,
+        // before its file is stored, is never taken for one that is gone
         let rows = sqlx::query(
             &self
                 .database
@@ -518,13 +552,22 @@ impl<S: StorageEngine> Mailbox<S> {
         for row in rows {
             indexed.insert(row.try_get::<String, _>(0)?);
         }
+        let stored: HashSet<String> = self.storage.list(account).await?.into_iter().collect();
+        if stored.is_empty() && !indexed.is_empty() {
+            warn!(
+                account = %account,
+                indexed = indexed.len(),
+                "No stored email of an indexed account, index kept"
+            );
+            return Ok(SyncResult::default());
+        }
 
         let mut removed: Vec<String> = indexed.difference(&stored).cloned().collect();
         removed.sort();
         for chunk in removed.chunks(CHUNK_SIZE) {
             let sql = format!(
                 "DELETE FROM messages WHERE account = ? AND id IN ({})",
-                placeholders(chunk.len())
+                in_list(chunk.len())
             );
             let sql = self.database.sql(&sql);
             let mut query = sqlx::query(&sql).bind(account);
@@ -554,8 +597,13 @@ impl<S: StorageEngine> Mailbox<S> {
             parsed.sort_by_key(|parsed| parsed.entry.date);
             for message in parsed {
                 let id = message.entry.id.clone();
-                self.insert(account, message).await?;
-                added.push(id);
+                match self.insert(account, message, false).await {
+                    Ok((_, true)) => added.push(id),
+                    Ok((_, false)) => {}
+                    Err(error) => {
+                        warn!(account = %account, id = %id, error = %error, "Skipped refused email")
+                    }
+                }
             }
         }
 
@@ -598,14 +646,21 @@ impl<S: StorageEngine> Mailbox<S> {
     ) -> MailboxResult<MessageEntry> {
         let mut parsed = MessageEntry::parse(id, raw, folder, &self.rules);
         parsed.entry.seen = seen;
-        let entry = self.insert(account, parsed).await?;
+        let (entry, _) = self.insert(account, parsed, true).await?;
         debug!(account = %account, id = %id, folder = folder.as_str(), "Indexed email");
         Ok(entry)
     }
 
     /// Writes a parsed email to the index, in the conversation of the
-    /// email it answers when that one is already indexed.
-    async fn insert(&self, account: &str, parsed: ParsedMessage) -> MailboxResult<MessageEntry> {
+    /// email it answers when that one is already indexed, replacing the
+    /// entry it may already have when `replace`, or keeping it otherwise,
+    /// and tells whether it was written.
+    async fn insert(
+        &self,
+        account: &str,
+        parsed: ParsedMessage,
+        replace: bool,
+    ) -> MailboxResult<(MessageEntry, bool)> {
         let ParsedMessage {
             mut entry,
             search_text,
@@ -615,7 +670,7 @@ impl<S: StorageEngine> Mailbox<S> {
         if !parents.is_empty() {
             let sql = format!(
                 "SELECT message_id, thread FROM messages WHERE account = ? AND message_id IN ({})",
-                placeholders(parents.len())
+                in_list(parents.len())
             );
             let sql = self.database.sql(&sql);
             let mut query = sqlx::query(&sql).bind(account);
@@ -633,45 +688,33 @@ impl<S: StorageEngine> Mailbox<S> {
             }
         }
 
-        let mut transaction = self.database.pool().begin().await?;
-        sqlx::query(
-            &self
-                .database
-                .sql("DELETE FROM messages WHERE account = ? AND id = ?"),
-        )
-        .bind(account)
-        .bind(&entry.id)
-        .execute(&mut *transaction)
-        .await?;
-        sqlx::query(&self.database.sql(
-            "INSERT INTO messages (account, id, folder, seen, starred, message_date, from_name, \
-             from_address, to_list, cc_list, subject, preview, size, files, message_id, thread, \
-             kind, automatic, search_text) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ))
-        .bind(account)
-        .bind(&entry.id)
-        .bind(entry.folder.as_str())
-        .bind(entry.seen as i64)
-        .bind(entry.starred as i64)
-        .bind(entry.date)
-        .bind(&entry.from.name)
-        .bind(&entry.from.address)
-        .bind(serde_json::to_string(&entry.to).unwrap_or_default())
-        .bind(serde_json::to_string(&entry.cc).unwrap_or_default())
-        .bind(&entry.subject)
-        .bind(&entry.preview)
-        .bind(entry.size)
-        .bind(entry.files)
-        .bind(&entry.message_id)
-        .bind(&entry.thread)
-        .bind(entry.kind.as_str())
-        .bind(entry.automatic as i64)
-        .bind(search_text)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await?;
-        Ok(entry)
+        let sql = self
+            .database
+            .upsert("messages", COLUMNS_WRITTEN, &["account", "id"], replace);
+        let written = sqlx::query(&sql)
+            .bind(account)
+            .bind(&entry.id)
+            .bind(entry.folder.as_str())
+            .bind(entry.seen as i64)
+            .bind(entry.starred as i64)
+            .bind(entry.date)
+            .bind(&entry.from.name)
+            .bind(&entry.from.address)
+            .bind(serde_json::to_string(&entry.to).unwrap_or_default())
+            .bind(serde_json::to_string(&entry.cc).unwrap_or_default())
+            .bind(&entry.subject)
+            .bind(&entry.preview)
+            .bind(entry.size)
+            .bind(entry.files)
+            .bind(&entry.message_id)
+            .bind(&entry.thread)
+            .bind(entry.kind.as_str())
+            .bind(entry.automatic as i64)
+            .bind(search_text)
+            .execute(self.database.pool())
+            .await?
+            .rows_affected();
+        Ok((entry, written > 0))
     }
 
     /// Returns the entry of the email `id` of `account`, if it is indexed.
@@ -750,7 +793,7 @@ impl<S: StorageEngine> Mailbox<S> {
         if !threads.is_empty() {
             let sql = format!(
                 "SELECT {COLUMNS} FROM messages WHERE {filter} AND thread IN ({})",
-                placeholders(threads.len())
+                in_list(threads.len())
             );
             let sql = self.database.sql(&sql);
             let mut entries = sqlx::query(&sql).bind(account);
@@ -811,7 +854,7 @@ impl<S: StorageEngine> Mailbox<S> {
         }
         if let Some(text) = &query.text {
             for word in text.split_whitespace().take(SEARCH_WORDS) {
-                let word = truncate(&word.to_lowercase(), SHORT_LENGTH);
+                let word = clean(&word.to_lowercase(), SHORT_LENGTH);
                 filter.push_str(" AND search_text LIKE ? ESCAPE '!'");
                 values.push(format!("%{}%", escape_like(&word)));
             }
@@ -970,7 +1013,7 @@ impl<S: StorageEngine> Mailbox<S> {
             let sql = format!(
                 "SELECT {COLUMNS} FROM messages WHERE account = ? AND folder <> ? \
                  AND thread IN ({})",
-                placeholders(threads.len())
+                in_list(threads.len())
             );
             let sql = self.database.sql(&sql);
             let mut entries = sqlx::query(&sql).bind(account).bind(trash);
@@ -1039,7 +1082,7 @@ impl<S: StorageEngine> Mailbox<S> {
         for chunk in ids.chunks(CHUNK_SIZE) {
             let sql = format!(
                 "UPDATE messages SET {column} = ? WHERE account = ? AND id IN ({})",
-                placeholders(chunk.len())
+                in_list(chunk.len())
             );
             let sql = self.database.sql(&sql);
             let mut query = match value {
@@ -1085,18 +1128,6 @@ impl<S: StorageEngine> Mailbox<S> {
     }
 }
 
-/// Returns `count` placeholders separated by commas, for an `IN (...)` clause.
-fn placeholders(count: usize) -> String {
-    let mut result = String::with_capacity(count * 3);
-    for index in 0..count {
-        if index > 0 {
-            result.push_str(", ");
-        }
-        result.push('?');
-    }
-    result
-}
-
 /// Returns the people of an address header, groups included.
 fn people(address: Option<&Address>) -> Vec<Person> {
     address
@@ -1104,13 +1135,14 @@ fn people(address: Option<&Address>) -> Vec<Person> {
             address
                 .iter()
                 .map(|addr| Person {
-                    name: truncate(addr.name().unwrap_or_default().trim(), SHORT_LENGTH),
-                    address: truncate(
+                    name: clean(addr.name().unwrap_or_default().trim(), SHORT_LENGTH),
+                    address: clean(
                         &addr.address().unwrap_or_default().to_lowercase(),
                         SHORT_LENGTH,
                     ),
                 })
                 .filter(|person| !person.address.is_empty())
+                .take(PEOPLE)
                 .collect()
         })
         .unwrap_or_default()
@@ -1122,11 +1154,11 @@ fn ids(value: &HeaderValue) -> Vec<String> {
         .as_text_list()
         .map(|list| {
             list.iter()
-                .map(|id| truncate(id, SHORT_LENGTH))
+                .map(|id| clean(id, SHORT_LENGTH))
                 .filter(|id| !id.is_empty())
                 .collect()
         })
-        .or_else(|| value.as_text().map(|id| vec![truncate(id, SHORT_LENGTH)]))
+        .or_else(|| value.as_text().map(|id| vec![clean(id, SHORT_LENGTH)]))
         .unwrap_or_default()
 }
 
@@ -1248,12 +1280,14 @@ fn collapse(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Truncates a string to at most `max` characters.
-fn truncate(value: &str, max: usize) -> String {
-    match value.char_indices().nth(max) {
-        Some((index, _)) => value[..index].to_string(),
-        None => value.to_string(),
-    }
+/// Keeps a string to at most `max` characters, without the control
+/// characters that a database may refuse, such as the NUL of PostgreSQL.
+fn clean(value: &str, max: usize) -> String {
+    value
+        .chars()
+        .filter(|char| !char.is_control())
+        .take(max)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1597,6 +1631,30 @@ mod tests {
         assert_eq!(parsed.entry.message_id.chars().count(), SHORT_LENGTH);
         assert_eq!(parsed.entry.thread.chars().count(), SHORT_LENGTH);
         assert_eq!(parsed.search_text.chars().count(), SEARCH_LENGTH);
+
+        // A subject is cut to a line of a header, and the people are bounded
+        let crowd: Vec<String> = (0..PEOPLE + 20)
+            .map(|index| format!("p{index}@example.com"))
+            .collect();
+        let raw = format!(
+            "From: a@example.com\r\nTo: {}\r\nCc: {}\r\nSubject: {}\r\n\r\nBody",
+            crowd.join(", "),
+            crowd.join(", "),
+            "S".repeat(SUBJECT_LENGTH * 2)
+        );
+        let parsed = MessageEntry::parse("id", &raw, Folder::Inbox, &[]);
+        assert_eq!(parsed.entry.subject.chars().count(), SUBJECT_LENGTH);
+        assert_eq!(parsed.entry.to.len(), PEOPLE);
+        assert_eq!(parsed.entry.cc.len(), PEOPLE);
+
+        // Nothing that a database may refuse is kept
+        let raw = "From: =?utf-8?q?N=00ora?= <a@example.com>\r\n\
+                   Subject: =?utf-8?q?a=00b?=\r\n\r\nhello\0world";
+        let parsed = MessageEntry::parse("id", raw, Folder::Inbox, &[]);
+        assert_eq!(parsed.entry.from.name, "Nora");
+        assert_eq!(parsed.entry.subject, "ab");
+        assert_eq!(parsed.entry.preview, "helloworld");
+        assert!(!parsed.search_text.contains('\0'));
     }
 
     #[tokio::test]
@@ -1678,6 +1736,61 @@ mod tests {
         std::fs::write(user_dir.join("bad.eml"), "Subject: Fixed\r\n\r\n").unwrap();
         let result = mailbox.sync(ACCOUNT).await.unwrap();
         assert_eq!(result.added, ids(&["bad"]));
+    }
+
+    #[tokio::test]
+    async fn test_sync_skips_refused() {
+        let test = test_mailbox(vec![]).await;
+        let mailbox = &test.mailbox;
+        store(mailbox, ACCOUNT, "good", "Subject: Good\r\n\r\nBody").await;
+        store(mailbox, ACCOUNT, "bad", "Subject: Bad\r\n\r\nBody").await;
+        sqlx::query(
+            "CREATE TRIGGER refuse BEFORE INSERT ON messages WHEN NEW.id = 'bad' \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .execute(mailbox.database().pool())
+        .await
+        .unwrap();
+
+        // An email that the database refuses leaves the others alone
+        let result = mailbox.sync(ACCOUNT).await.unwrap();
+        assert_eq!(result.added, ids(&["good"]));
+        assert!(mailbox.entry(ACCOUNT, "bad").await.unwrap().is_none());
+
+        // It is tried again on the next sync
+        sqlx::query("DROP TRIGGER refuse")
+            .execute(mailbox.database().pool())
+            .await
+            .unwrap();
+        let result = mailbox.sync(ACCOUNT).await.unwrap();
+        assert_eq!(result.added, ids(&["bad"]));
+    }
+
+    #[tokio::test]
+    async fn test_sync_keeps_vanished() {
+        let test = test_mailbox(vec![]).await;
+        let mailbox = &test.mailbox;
+        store(mailbox, ACCOUNT, "one", "Subject: One\r\n\r\n1").await;
+        store(mailbox, ACCOUNT, "two", "Subject: Two\r\n\r\n2").await;
+        mailbox.sync(ACCOUNT).await.unwrap();
+        mailbox
+            .move_to(ACCOUNT, &ids(&["one"]), Folder::Archive)
+            .await
+            .unwrap();
+
+        // An account whose every file is gone, as an unreachable folder, keeps its index
+        mailbox.storage().delete(ACCOUNT, "one").await.unwrap();
+        mailbox.storage().delete(ACCOUNT, "two").await.unwrap();
+        assert_eq!(mailbox.sync(ACCOUNT).await.unwrap(), SyncResult::default());
+        let entry = mailbox.entry(ACCOUNT, "one").await.unwrap().unwrap();
+        assert_eq!(entry.folder, Folder::Archive);
+
+        // Once its files are back, it syncs as before
+        store(mailbox, ACCOUNT, "one", "Subject: One\r\n\r\n1").await;
+        let result = mailbox.sync(ACCOUNT).await.unwrap();
+        assert_eq!(result.removed, ids(&["two"]));
+        let entry = mailbox.entry(ACCOUNT, "one").await.unwrap().unwrap();
+        assert_eq!(entry.folder, Folder::Archive);
     }
 
     #[tokio::test]
@@ -1799,6 +1912,40 @@ mod tests {
             .index(ACCOUNT, "missing", Folder::Inbox, false)
             .await;
         assert!(matches!(result, Err(MailboxError::NotFound)));
+    }
+
+    #[tokio::test]
+    async fn test_insert() {
+        let test = test_mailbox(vec![]).await;
+        let mailbox = &test.mailbox;
+        let raw = "Subject: Plan\r\n\r\nHi";
+        mailbox
+            .index_raw(ACCOUNT, "sent", raw, Folder::Sent, true)
+            .await
+            .unwrap();
+
+        // An email indexed meanwhile, as the copy in Sent, is kept by a sync
+        let parsed = MessageEntry::parse("sent", raw, Folder::Inbox, &[]);
+        let (_, written) = mailbox.insert(ACCOUNT, parsed, false).await.unwrap();
+        assert!(!written);
+        let entry = mailbox.entry(ACCOUNT, "sent").await.unwrap().unwrap();
+        assert_eq!(entry.folder, Folder::Sent);
+        assert!(entry.seen);
+
+        // And replaced when indexed on purpose
+        let parsed = MessageEntry::parse("sent", raw, Folder::Archive, &[]);
+        let (entry, written) = mailbox.insert(ACCOUNT, parsed, true).await.unwrap();
+        assert!(written);
+        assert_eq!(entry.folder, Folder::Archive);
+        assert_eq!(
+            mailbox
+                .entry(ACCOUNT, "sent")
+                .await
+                .unwrap()
+                .unwrap()
+                .folder,
+            Folder::Archive
+        );
     }
 
     #[tokio::test]
@@ -2517,13 +2664,6 @@ mod tests {
     }
 
     #[test]
-    fn test_placeholders() {
-        assert_eq!(placeholders(0), "");
-        assert_eq!(placeholders(1), "?");
-        assert_eq!(placeholders(3), "?, ?, ?");
-    }
-
-    #[test]
     fn test_local_part() {
         assert_eq!(local_part("No-Reply@example.com"), "noreply");
         assert_eq!(local_part("do_not.reply@example.com"), "donotreply");
@@ -2538,10 +2678,14 @@ mod tests {
     }
 
     #[test]
-    fn test_truncate() {
-        assert_eq!(truncate("hello", 10), "hello");
-        assert_eq!(truncate("hello", 2), "he");
-        assert_eq!(truncate("ãéîõü", 3), "ãéî");
-        assert_eq!(truncate("", 3), "");
+    fn test_clean() {
+        assert_eq!(clean("hello", 10), "hello");
+        assert_eq!(clean("hello", 2), "he");
+        assert_eq!(clean("ãéîõü", 3), "ãéî");
+        assert_eq!(clean("", 3), "");
+
+        // Control characters are left out, as a database may refuse them
+        assert_eq!(clean("a\0b\u{7}c\r\n", 10), "abc");
+        assert_eq!(clean("\0\0abc", 2), "ab");
     }
 }

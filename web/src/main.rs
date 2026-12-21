@@ -21,8 +21,8 @@ use hyper_util::{
 };
 use mail_auth::MessageAuthenticator;
 use mailsis_utils::{
-    build_router, get_crate_root, load_config, load_tls_server_config, Database, FileStorageEngine,
-    KindRule, Mailbox, MemoryAuthEngine,
+    build_router, get_crate_root, load_config, load_tls_server_config, resolve_url, Database,
+    FileStorageEngine, KindRule, Mailbox, MemoryAuthEngine,
 };
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_rustls::TlsAcceptor;
@@ -72,7 +72,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         toml::from_str("[smtp]").unwrap()
     });
 
-    let database = Database::connect(&config.mailbox.database)
+    let database = Database::connect(&resolve_url(&config.mailbox.database, &crate_root))
         .await
         .map_err(|error| {
             error!(error = %error, "Failed to connect to the database");

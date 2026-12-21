@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use mailsis_utils::Database;
+use mailsis_utils::{in_list, Database};
 use serde::Serialize;
 use sqlx::{any::AnyRow, Row};
 use uuid::Uuid;
@@ -152,7 +152,7 @@ impl Deliveries {
             let sql = format!(
                 "SELECT {COLUMNS} FROM deliveries WHERE account = ? AND message IN ({}) \
                  ORDER BY recipient",
-                vec!["?"; chunk.len()].join(", ")
+                in_list(chunk.len())
             );
             let sql = self.database.sql(&sql);
             let mut query = sqlx::query(&sql).bind(account);
