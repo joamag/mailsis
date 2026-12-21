@@ -139,10 +139,10 @@ pub fn parse_recipient(value: &str) -> Option<(String, String)> {
     let value = value.trim();
     let (name, address) = match (value.rfind('<'), value.ends_with('>')) {
         (Some(start), true) => (
-            value[..start].trim().trim_matches('"').trim(),
+            unquote(value[..start].trim()),
             value[start + 1..value.len() - 1].trim(),
         ),
-        _ => ("", value),
+        _ => (String::new(), value),
     };
     let (local, domain) = address.split_once('@')?;
     let valid = !local.is_empty()
@@ -155,7 +155,27 @@ pub fn parse_recipient(value: &str) -> Option<(String, String)> {
     if !valid || name.chars().any(char::is_control) {
         return None;
     }
-    Some((name.to_string(), address.to_lowercase()))
+    Some((name.trim().to_string(), address.to_lowercase()))
+}
+
+/// Reads a name as written, taking off its quotes when it has them, inside
+/// which a backslash escapes the character after it (RFC 5322).
+fn unquote(name: &str) -> String {
+    let Some(quoted) = name
+        .strip_prefix('"')
+        .and_then(|name| name.strip_suffix('"'))
+    else {
+        return name.to_string();
+    };
+    let mut unquoted = String::with_capacity(quoted.len());
+    let mut chars = quoted.chars();
+    while let Some(char) = chars.next() {
+        match char {
+            '\\' => unquoted.extend(chars.next()),
+            char => unquoted.push(char),
+        }
+    }
+    unquoted
 }
 
 /// An email written in the interface, as the browser sends it.
@@ -242,7 +262,7 @@ pub async fn hold(
         builder = builder.cc(addresses(&cc));
     }
 
-    // A reply continues the conversation of the email it answers
+    // Continue the conversation of the email that a reply answers
     if let Some(answered) = &outgoing.reply_to {
         let entry = state
             .mailbox
@@ -286,7 +306,7 @@ pub async fn hold(
         return Err(ApiError::BadRequest("size"));
     }
 
-    // A forward carries the files of the email it forwards
+    // Attach the files of the email that a forward carries on
     if let Some(forwarded) = &outgoing.forward {
         let raw = state.mailbox.raw(&account, forwarded).await?;
         let message = parse(&raw);
@@ -377,7 +397,7 @@ pub async fn release_due(state: &SharedState) -> Result<usize, ApiError> {
     let due = state.data.outbox.due(now, RELEASES).await?;
     let mut released = 0;
     for held in due {
-        // Another release may have claimed it in the meantime
+        // Skip an email that another release claimed in the meantime
         if !state.data.outbox.claim(&held.id, now, now + LEASE).await? {
             continue;
         }
@@ -408,7 +428,7 @@ async fn release(state: &SharedState, held: &HeldEmail) -> Result<(), ApiError> 
         None => raw,
     };
 
-    // The copy in Sent is indexed first, so that the watcher doesn't take it for new mail
+    // Index the copy in Sent first, so that the watcher doesn't take it for new mail
     state
         .mailbox
         .index_raw(account, id, &raw, Folder::Sent, true)
@@ -629,6 +649,13 @@ mod tests {
             parse_recipient("\"Reis, Tomás\" <tomas@northpier.example>"),
             Some((
                 "Reis, Tomás".to_string(),
+                "tomas@northpier.example".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_recipient(r#""Reis, \"Tomás\" \\ Co" <tomas@northpier.example>"#),
+            Some((
+                r#"Reis, "Tomás" \ Co"#.to_string(),
                 "tomas@northpier.example".to_string()
             ))
         );

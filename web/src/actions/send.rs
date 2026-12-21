@@ -5,6 +5,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
+use chrono::Utc;
 use serde_json::{json, Value};
 
 use crate::{
@@ -14,14 +15,18 @@ use crate::{
 };
 
 /// Sends an email: builds it and holds it for a few seconds, telling when
-/// it leaves, so that it can be undone until then.
+/// it leaves, and in how many milliseconds by the clock of the server, so
+/// that it can be undone until then whatever the clock of the browser.
 pub async fn send(
     State(state): State<SharedState>,
     session: Session,
     Json(outgoing): Json<Outgoing>,
 ) -> Result<Json<Value>, ApiError> {
     let held = send::hold(&state, &session.address, &outgoing).await?;
-    Ok(Json(json!({ "id": held.id, "send_at": held.send_at })))
+    let wait = (held.send_at - Utc::now().timestamp_millis()).max(0);
+    Ok(Json(
+        json!({ "id": held.id, "send_at": held.send_at, "wait": wait }),
+    ))
 }
 
 /// Undoes an email that is still held, so that nothing of it ever leaves.
@@ -92,6 +97,8 @@ mod tests {
         let sent: Value = serde_json::from_str(&body).unwrap();
         let id = sent["id"].as_str().unwrap();
         assert!(sent["send_at"].as_i64().unwrap() > 0);
+        let wait = sent["wait"].as_i64().unwrap();
+        assert!((0..=app.state.sending.hold).contains(&wait), "{wait}");
 
         // The email waits in the outbox, with its recipients, Bcc included
         let raw = tokio::fs::read_to_string(app.state.root.join(OUTBOX).join(format!("{id}.eml")))
