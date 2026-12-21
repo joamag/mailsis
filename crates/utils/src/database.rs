@@ -146,6 +146,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
         ),
         Statement::Index("messages_thread", "messages", "account, thread"),
         Statement::Index("messages_message_id", "messages", "account, message_id"),
+        Statement::Index("messages_from", "messages", "account, from_address"),
         Statement::All(
             "CREATE TABLE IF NOT EXISTS profiles (\
                 address VARCHAR(255) NOT NULL, \

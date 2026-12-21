@@ -6,6 +6,7 @@ import type {
     DeliveryState,
     FileView,
     MessageView,
+    Person,
 } from "../../../api/types";
 import { summaryOf } from "../../../state/delivery";
 import { messages } from "../../../strings/messages";
@@ -56,6 +57,15 @@ type Props = {
      * Starts a new draft from an email that wasn't delivered.
      */
     onEditAgain?: (message: MessageView) => void;
+    /**
+     * Tells of a person whose name or avatar is pointed at, or pressed
+     * when `now` is set, from the element it is on.
+     */
+    onPerson?: (person: Person, element: HTMLElement, now: boolean) => void;
+    /**
+     * Tells that the pointer left a name or an avatar.
+     */
+    onPersonLeave?: () => void;
 };
 
 /**
@@ -143,6 +153,53 @@ const othersOf = (message: MessageView, me: string) => {
 };
 
 /**
+ * What a card about a person keeps clear of: the header of the message of
+ * a name, with who else it went to, or the avatar.
+ */
+const placeOf = (element: HTMLElement) =>
+    element.closest<HTMLElement>("header") ?? element;
+
+/**
+ * A name or an avatar, which tells of its person when pointed at or
+ * pressed, or plain text when nobody listens.
+ */
+function About({
+    className,
+    person,
+    label,
+    onPerson,
+    onPersonLeave,
+    children,
+}: {
+    className: string;
+    person: Person;
+    label?: string;
+    onPerson?: Props["onPerson"];
+    onPersonLeave?: Props["onPersonLeave"];
+    children: ReactNode;
+}) {
+    if (!onPerson) return <span className={className}>{children}</span>;
+    return (
+        <button
+            type="button"
+            className={className}
+            aria-label={label}
+            onPointerEnter={(event) => {
+                if (event.pointerType === "mouse") {
+                    onPerson(person, placeOf(event.currentTarget), false);
+                }
+            }}
+            onPointerLeave={() => onPersonLeave?.()}
+            onClick={(event) =>
+                onPerson(person, placeOf(event.currentTarget), true)
+            }
+        >
+            {children}
+        </button>
+    );
+}
+
+/**
  * An open conversation: its subject, whether its sender is verified, and
  * all its messages, the oldest first, with their files.
  */
@@ -157,6 +214,8 @@ export function Conversation({
     after,
     pending = [],
     onEditAgain,
+    onPerson,
+    onPersonLeave,
 }: Props) {
     const subject =
         conversation.messages.at(-1)?.subject || messages.mail.noSubject;
@@ -254,22 +313,36 @@ export function Conversation({
             {conversation.messages.map((message) => {
                 const own = message.from.address === me.address;
                 const others = own ? [] : othersOf(message, me.address);
+                const person = own ? me : message.from;
+                const name = own
+                    ? messages.mail.you
+                    : message.from.name || message.from.address;
                 return (
                     <section key={message.id} className={styles.message}>
-                        <span className={styles.avatar}>
+                        <About
+                            className={styles.avatar}
+                            person={person}
+                            label={messages.person.label(name)}
+                            onPerson={onPerson}
+                            onPersonLeave={onPersonLeave}
+                        >
                             <Avatar
                                 name={own ? me.name : message.from.name}
                                 address={message.from.address}
                                 own={own}
                             />
-                        </span>
+                        </About>
                         <div className={styles.body}>
                             <header>
                                 <b>
-                                    {own
-                                        ? messages.mail.you
-                                        : message.from.name ||
-                                          message.from.address}
+                                    <About
+                                        className={styles.who}
+                                        person={person}
+                                        onPerson={onPerson}
+                                        onPersonLeave={onPersonLeave}
+                                    >
+                                        {name}
+                                    </About>
                                     {others.length > 0 && (
                                         <small>
                                             {messages.mail.to(others)}

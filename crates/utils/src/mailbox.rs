@@ -446,6 +446,25 @@ pub struct UnreadCounts {
     pub kinds: HashMap<MessageKind, i64>,
 }
 
+/// What the mailbox of an account holds of one person, as their card
+/// shows it. The trash is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct PersonStats {
+    pub address: String,
+    /// Emails from them.
+    pub from_them: i64,
+    /// Emails the account wrote to them, in To or in Cc.
+    pub from_you: i64,
+    /// Files they sent.
+    pub files: i64,
+    /// Whether they send email as machines do.
+    pub automatic: bool,
+    /// Emails in the Sent folder, when the person is the account itself.
+    pub sent: Option<i64>,
+    /// The newest email of each of their newest conversations, newest first.
+    pub conversations: Vec<MessageEntry>,
+}
+
 /// What a [`Mailbox::sync`] changed in the index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncResult {
@@ -852,6 +871,132 @@ impl<S: StorageEngine> Mailbox<S> {
             }
         }
         Ok(counts)
+    }
+
+    /// Returns what the mailbox of `account` holds of the person `address`:
+    /// the emails from them and to them, the files they sent, and up to
+    /// `limit` of their newest conversations, besides the one `besides`.
+    pub async fn person(
+        &self,
+        account: &str,
+        address: &str,
+        besides: Option<&str>,
+        limit: i64,
+    ) -> MailboxResult<PersonStats> {
+        let trash = Folder::Trash.as_str();
+        let pool = self.database.pool();
+
+        let row = sqlx::query(&self.database.sql(
+            "SELECT COUNT(*), COUNT(CASE WHEN automatic <> 0 THEN 1 END) FROM messages \
+             WHERE account = ? AND folder <> ? AND from_address = ?",
+        ))
+        .bind(account)
+        .bind(trash)
+        .bind(address)
+        .fetch_one(pool)
+        .await?;
+        let from_them: i64 = row.try_get(0)?;
+        let automatic: i64 = row.try_get(1)?;
+
+        // Only the emails with files are read, so that the sum is the same
+        // whatever the database makes of SUM
+        let files = sqlx::query(&self.database.sql(
+            "SELECT files FROM messages \
+             WHERE account = ? AND folder <> ? AND from_address = ? AND files > 0",
+        ))
+        .bind(account)
+        .bind(trash)
+        .bind(address)
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|row| row.try_get::<i64, _>(0))
+        .sum::<Result<i64, _>>()?;
+
+        // The recipients are kept as JSON, where the address is a string
+        let written = serde_json::to_string(address).unwrap_or_default();
+        let pattern = format!("%\"address\":{}%", escape_like(&written));
+        let from_you: i64 = sqlx::query(&self.database.sql(
+            "SELECT COUNT(*) FROM messages WHERE account = ? AND folder <> ? \
+             AND from_address = ? AND (to_list LIKE ? ESCAPE '!' OR cc_list LIKE ? ESCAPE '!')",
+        ))
+        .bind(account)
+        .bind(trash)
+        .bind(account)
+        .bind(&pattern)
+        .bind(&pattern)
+        .fetch_one(pool)
+        .await?
+        .try_get(0)?;
+
+        let sent = if address == account {
+            let sent: i64 = sqlx::query(
+                &self
+                    .database
+                    .sql("SELECT COUNT(*) FROM messages WHERE account = ? AND folder = ?"),
+            )
+            .bind(account)
+            .bind(Folder::Sent.as_str())
+            .fetch_one(pool)
+            .await?
+            .try_get(0)?;
+            Some(sent)
+        } else {
+            None
+        };
+
+        let threads: Vec<String> = sqlx::query(&self.database.sql(
+            "SELECT thread, MAX(message_date) AS latest FROM messages \
+             WHERE account = ? AND folder <> ? AND thread <> ? AND (from_address = ? \
+             OR (from_address = ? AND (to_list LIKE ? ESCAPE '!' OR cc_list LIKE ? ESCAPE '!'))) \
+             GROUP BY thread ORDER BY latest DESC, thread LIMIT ?",
+        ))
+        .bind(account)
+        .bind(trash)
+        .bind(besides.unwrap_or_default())
+        .bind(address)
+        .bind(account)
+        .bind(&pattern)
+        .bind(&pattern)
+        .bind(limit.clamp(0, PAGE_LIMIT))
+        .fetch_all(pool)
+        .await?
+        .iter()
+        .map(|row| row.try_get(0))
+        .collect::<Result<_, _>>()?;
+
+        let mut conversations = Vec::with_capacity(threads.len());
+        if !threads.is_empty() {
+            let sql = format!(
+                "SELECT {COLUMNS} FROM messages WHERE account = ? AND folder <> ? \
+                 AND thread IN ({})",
+                placeholders(threads.len())
+            );
+            let sql = self.database.sql(&sql);
+            let mut entries = sqlx::query(&sql).bind(account).bind(trash);
+            for thread in &threads {
+                entries = entries.bind(thread);
+            }
+            let mut newest: HashMap<String, MessageEntry> = HashMap::new();
+            for row in entries.fetch_all(pool).await? {
+                let entry = MessageEntry::from_row(&row)?;
+                let kept = newest.get(&entry.thread);
+                if kept.is_none_or(|kept| (entry.date, &entry.id) > (kept.date, &kept.id)) {
+                    newest.insert(entry.thread.clone(), entry);
+                }
+            }
+            conversations.extend(threads.iter().filter_map(|thread| newest.remove(thread)));
+        }
+
+        Ok(PersonStats {
+            address: address.to_string(),
+            from_them,
+            from_you,
+            files,
+            automatic: automatic > 0,
+            sent,
+            conversations,
+        })
     }
 
     /// Marks the emails `ids` of `account` as read or unread.
@@ -2066,6 +2211,164 @@ mod tests {
         assert_eq!(counts.folders.get(&Folder::Inbox), Some(&1));
         assert_eq!(counts.folders.get(&Folder::Later), Some(&1));
         assert_eq!(counts.kinds.get(&MessageKind::Alerts), None);
+    }
+
+    /// Adds to the sample mailbox photos from Tomás, with two files, and
+    /// Nora's answer to him with Lena in Cc.
+    async fn person_mailbox() -> TestMailbox {
+        let test = conversations_mailbox().await;
+        let mailbox = &test.mailbox;
+        let photos = "From: Tomás Reis <tomas@northpier.example>\r\n\
+            To: Nora Vale <nora@example.com>\r\n\
+            Subject: Photos\r\n\
+            Date: Sun, 20 Dec 2026 10:00:00 +0000\r\n\
+            Message-ID: <photos@northpier.example>\r\n\
+            MIME-Version: 1.0\r\n\
+            Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+            \r\n\
+            --b\r\n\
+            Content-Type: text/plain\r\n\
+            \r\n\
+            Two of the lighthouse.\r\n\
+            --b\r\n\
+            Content-Type: image/png; name=\"a.png\"\r\n\
+            Content-Disposition: attachment; filename=\"a.png\"\r\n\
+            Content-Transfer-Encoding: base64\r\n\
+            \r\n\
+            iVBORw0KGgo=\r\n\
+            --b\r\n\
+            Content-Type: image/png; name=\"b.png\"\r\n\
+            Content-Disposition: attachment; filename=\"b.png\"\r\n\
+            Content-Transfer-Encoding: base64\r\n\
+            \r\n\
+            iVBORw0KGgo=\r\n\
+            --b--\r\n";
+        mailbox
+            .index_raw(ACCOUNT, "photos", photos, Folder::Inbox, true)
+            .await
+            .unwrap();
+        let answer = "From: Nora Vale <nora@example.com>\r\n\
+            To: Tomás Reis <tomas@northpier.example>\r\n\
+            Cc: lena@okafor.example\r\n\
+            Subject: Re: Menu for Saturday\r\n\
+            Date: Sat, 19 Dec 2026 18:00:00 +0000\r\n\
+            Message-ID: <answer@example.com>\r\n\
+            In-Reply-To: <menu-2@northpier.example>\r\n\
+            \r\n\
+            Fish for everyone.";
+        mailbox
+            .index_raw(ACCOUNT, "answer", answer, Folder::Sent, true)
+            .await
+            .unwrap();
+        test
+    }
+
+    #[tokio::test]
+    async fn test_person() {
+        let test = person_mailbox().await;
+        let mailbox = &test.mailbox;
+        let tomas = mailbox
+            .person(ACCOUNT, "tomas@northpier.example", None, 3)
+            .await
+            .unwrap();
+        assert_eq!(tomas.address, "tomas@northpier.example");
+        assert_eq!(tomas.from_them, 3);
+        assert_eq!(tomas.from_you, 1);
+        assert_eq!(tomas.files, 2);
+        assert!(!tomas.automatic);
+        assert_eq!(tomas.sent, None);
+        let newest: Vec<&str> = tomas
+            .conversations
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        assert_eq!(newest, vec!["photos", "answer"]);
+
+        // Lena only had a copy of the answer, and is no machine
+        let lena = mailbox
+            .person(ACCOUNT, "lena@okafor.example", None, 3)
+            .await
+            .unwrap();
+        assert_eq!(lena.from_them, 1);
+        assert_eq!(lena.from_you, 1);
+        assert_eq!(lena.files, 0);
+
+        let builds = mailbox
+            .person(ACCOUNT, "builds@ci.example", None, 3)
+            .await
+            .unwrap();
+        assert!(builds.automatic);
+        assert_eq!(builds.from_you, 0);
+    }
+
+    #[tokio::test]
+    async fn test_person_besides_and_limit() {
+        let test = person_mailbox().await;
+        let mailbox = &test.mailbox;
+        let tomas = mailbox
+            .person(
+                ACCOUNT,
+                "tomas@northpier.example",
+                Some("photos@northpier.example"),
+                1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(tomas.conversations.len(), 1);
+        assert_eq!(tomas.conversations[0].id, "answer");
+
+        let none = mailbox
+            .person(ACCOUNT, "tomas@northpier.example", None, 0)
+            .await
+            .unwrap();
+        assert!(none.conversations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_person_leaves_out_the_trash_and_other_accounts() {
+        let test = person_mailbox().await;
+        let mailbox = &test.mailbox;
+        mailbox
+            .move_to(ACCOUNT, &ids(&["photos", "answer"]), Folder::Trash)
+            .await
+            .unwrap();
+        let tomas = mailbox
+            .person(ACCOUNT, "tomas@northpier.example", None, 3)
+            .await
+            .unwrap();
+        assert_eq!(tomas.from_them, 2);
+        assert_eq!(tomas.from_you, 0);
+        assert_eq!(tomas.files, 0);
+        assert_eq!(tomas.conversations.len(), 1);
+
+        let other = mailbox
+            .person("other@example.com", "tomas@northpier.example", None, 3)
+            .await
+            .unwrap();
+        assert_eq!(other.from_them, 0);
+        assert!(other.conversations.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_person_matches_the_address_as_written() {
+        let test = person_mailbox().await;
+        let mailbox = &test.mailbox;
+        // A pattern in the address matches no one else
+        for address in ["%", "_omas@northpier.example", "tomas@northpier", "\""] {
+            let person = mailbox.person(ACCOUNT, address, None, 3).await.unwrap();
+            assert_eq!(person.from_them, 0, "{address}");
+            assert_eq!(person.from_you, 0, "{address}");
+            assert!(person.conversations.is_empty(), "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_person_of_the_account() {
+        let test = person_mailbox().await;
+        let mailbox = &test.mailbox;
+        let nora = mailbox.person(ACCOUNT, ACCOUNT, None, 3).await.unwrap();
+        assert_eq!(nora.sent, Some(1));
+        assert_eq!(nora.from_them, 1);
     }
 
     #[tokio::test]

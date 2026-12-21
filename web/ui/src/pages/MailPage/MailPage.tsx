@@ -6,17 +6,24 @@ import type {
     FileView,
     Kind,
     MessageView,
+    Person,
+    PersonStats,
 } from "../../api/types";
 import { EmptyState } from "../../components/organisms/EmptyState/EmptyState";
 import { HintBar } from "../../components/molecules/HintBar/HintBar";
 import { CommandBox } from "../../components/organisms/CommandBox/CommandBox";
 import { ComposeWindow } from "../../components/organisms/ComposeWindow/ComposeWindow";
-import { Conversation } from "../../components/organisms/Conversation/Conversation";
+import {
+    Conversation,
+    verdictOf,
+} from "../../components/organisms/Conversation/Conversation";
 import { Courier, pickupOf } from "../../components/organisms/Courier/Courier";
 import { Header } from "../../components/organisms/Header/Header";
 import { MessageList } from "../../components/organisms/MessageList/MessageList";
 import type { RowAction } from "../../components/organisms/MessageList/MessageList";
 import { MessageToolbar } from "../../components/organisms/MessageToolbar/MessageToolbar";
+import { PersonCard } from "../../components/organisms/PersonCard/PersonCard";
+import type { Anchor } from "../../components/organisms/PersonCard/PersonCard";
 import { PicturePreview } from "../../components/organisms/PicturePreview/PicturePreview";
 import { RawMessage } from "../../components/organisms/RawMessage/RawMessage";
 import { ReplyBox } from "../../components/organisms/ReplyBox/ReplyBox";
@@ -59,6 +66,13 @@ export const SEARCH_REST = 150;
 export const FOUND_EMAILS = 4;
 
 /**
+ * How long a name is pointed at before its card opens, and how long the
+ * card stays once the pointer leaves it, in milliseconds.
+ */
+export const CARD_OPEN = 220;
+export const CARD_CLOSE = 240;
+
+/**
  * Tells the time every minute, so that "17:42" becomes "Yesterday" at midnight.
  */
 function useNow() {
@@ -92,6 +106,12 @@ export function MailPage() {
     const rest = useRef<number>(undefined);
     const [palette, setPalette] = useState<string | null>(null);
     const [found, setFound] = useState<Row[]>([]);
+    const [card, setCard] = useState<{
+        person: Person;
+        anchor: Anchor;
+        stats?: PersonStats;
+    }>();
+    const cardTimer = useRef<number>(undefined);
     const sheet = useRef<HTMLElement>(null);
     const box = useRef<HTMLElement>(null);
     const [flight, setFlight] = useState<{
@@ -284,6 +304,62 @@ export function MailPage() {
         }
     };
 
+    /**
+     * Opens the card of a person, from their name or avatar: at once when
+     * pressed, and after a moment when pointed at. What the mailbox holds
+     * of them comes after it.
+     */
+    const showCard = (person: Person, element: HTMLElement, now: boolean) => {
+        window.clearTimeout(cardTimer.current);
+        const open = () => {
+            const { top, bottom, left, right } =
+                element.getBoundingClientRect();
+            setCard({ person, anchor: { top, bottom, left, right } });
+            api.person(person.address, current ?? undefined).then(
+                (stats) =>
+                    setCard((shown) =>
+                        shown?.person === person ? { ...shown, stats } : shown,
+                    ),
+                () => undefined,
+            );
+        };
+        if (now) open();
+        else cardTimer.current = window.setTimeout(open, CARD_OPEN);
+    };
+
+    /**
+     * Closes the card a moment after the pointer leaves, unless it comes back.
+     */
+    const leaveCard = () => {
+        window.clearTimeout(cardTimer.current);
+        cardTimer.current = window.setTimeout(
+            () => setCard(undefined),
+            CARD_CLOSE,
+        );
+    };
+
+    const closeCard = () => {
+        window.clearTimeout(cardTimer.current);
+        setCard(undefined);
+    };
+
+    // A card closes as the page scrolls, and its timer goes with the page
+    useEffect(() => {
+        if (!card) return;
+        const scroll = () => setCard(undefined);
+        document.addEventListener("scroll", scroll, true);
+        return () => document.removeEventListener("scroll", scroll, true);
+    }, [card]);
+    useEffect(() => () => window.clearTimeout(cardTimer.current), []);
+
+    // Whether the sender checks of the newest email of the card's person passed
+    const theirs =
+        card &&
+        mail.conversation?.messages
+            .filter((message) => message.from.address === card.person.address)
+            .at(-1);
+    const verdict = theirs ? verdictOf(theirs) : undefined;
+
     // The email a reply answers, of the conversation that shows
     const answered =
         mail.conversation && answeredOf(mail.conversation, me.address);
@@ -371,6 +447,7 @@ export function MailPage() {
                 event.target instanceof HTMLElement ? event.target : null;
             if (raw) return setRaw(undefined);
             if (preview) return setPreview(undefined);
+            if (card) return closeCard();
             if (palette !== null) return setPalette(null);
             // The reply being written folds, keeping its text
             if (
@@ -522,6 +599,8 @@ export function MailPage() {
                         pending={drafting.pending.filter(
                             (each) => each.thread === current,
                         )}
+                        onPerson={showCard}
+                        onPersonLeave={leaveCard}
                         onEditAgain={(message) =>
                             compose({
                                 to: message.to
@@ -618,6 +697,48 @@ export function MailPage() {
                             onSend={sendDraft}
                             onAttach={drafting.attach}
                             onDetach={drafting.detach}
+                        />
+                    )}
+                    {card && (
+                        <PersonCard
+                            person={card.person}
+                            stats={card.stats}
+                            own={card.person.address === me.address}
+                            unread={counts.folders.inbox ?? 0}
+                            verified={
+                                verdict === "verified"
+                                    ? true
+                                    : verdict === "failed"
+                                      ? false
+                                      : undefined
+                            }
+                            now={now}
+                            anchor={card.anchor}
+                            onOpen={(thread) => {
+                                closeCard();
+                                openFrom(thread);
+                            }}
+                            onWrite={() => {
+                                closeCard();
+                                compose({
+                                    to: written(
+                                        card.person.name,
+                                        card.person.address,
+                                    ),
+                                });
+                            }}
+                            onAll={() => {
+                                closeCard();
+                                setQuery(card.person.address);
+                                go({
+                                    folder: place.folder,
+                                    query: card.person.address,
+                                });
+                            }}
+                            onPointerEnter={() =>
+                                window.clearTimeout(cardTimer.current)
+                            }
+                            onPointerLeave={leaveCard}
                         />
                     )}
                     {palette !== null && (

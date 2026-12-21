@@ -3,6 +3,7 @@ import type {
     ConversationView,
     Folder,
     Kind,
+    PersonStats,
     SessionView,
     UnreadCounts,
     Upload,
@@ -169,6 +170,13 @@ export const api = {
         request<{ id: string; send_at: number }>("POST", "/api/send", outgoing),
     undo: (id: string) =>
         request<object>("POST", `/api/send/${encodeURIComponent(id)}/undo`),
+    person: (address: string, thread?: string) =>
+        request<PersonStats>(
+            "GET",
+            `/api/people/${encodeURIComponent(address)}${
+                thread ? `?thread=${encodeURIComponent(thread)}` : ""
+            }`,
+        ),
     raw: async (id: string) => {
         const response = await fetch(rawUrl(id), {
             credentials: "same-origin",

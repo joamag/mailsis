@@ -137,6 +137,7 @@ pub fn app(state: SharedState, ui: &Path) -> Router {
             post(mail::delete_conversations),
         )
         .route("/api/conversations/{thread}", get(mail::conversation))
+        .route("/api/people/{address}", get(mail::person))
         .route("/api/messages", patch(mail::update))
         .route("/api/messages/delete", post(mail::delete))
         .route("/api/messages/{id}/raw", get(mail::raw))

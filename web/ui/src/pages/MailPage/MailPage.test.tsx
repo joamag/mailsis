@@ -20,7 +20,7 @@ import { ToastProvider } from "../../state/ToastProvider";
 import { NORA, fakeApi } from "../../test/api";
 import type { Routes } from "../../test/api";
 import { conversation, message, page } from "../../test/mail";
-import { MailPage, SEARCH_REST } from "./MailPage";
+import { CARD_CLOSE, CARD_OPEN, MailPage, SEARCH_REST } from "./MailPage";
 
 /**
  * Holds the mailbox back until the user is signed in, as the app does.
@@ -1281,6 +1281,187 @@ describe("MailPage", () => {
         expect(
             screen.getByRole("navigation", { name: "Folders" }),
         ).toBeInTheDocument();
+    });
+
+    it("opens the card of a person after pointing at their name a moment, and closes it once the pointer leaves", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const requests = server({
+            "GET /api/people/tomas%40northpier.example": () => [
+                200,
+                {
+                    address: "tomas@northpier.example",
+                    from_them: 3,
+                    from_you: 1,
+                    files: 0,
+                    automatic: false,
+                    sent: null,
+                    conversations: [],
+                },
+            ],
+        });
+        await opened();
+        const name = screen.getByRole("button", { name: "Tomás Reis" });
+        const card = () =>
+            screen.queryByRole("dialog", { name: "About Tomás Reis" });
+
+        fireEvent.pointerEnter(name, { pointerType: "mouse" });
+        act(() => vi.advanceTimersByTime(CARD_OPEN - 1));
+        expect(card()).toBeNull();
+        act(() => vi.advanceTimersByTime(1));
+        expect(card()).toBeInTheDocument();
+        await waitFor(() =>
+            expect(card()).toHaveTextContent("You write to each other"),
+        );
+        expect(
+            requests.some(
+                (request) =>
+                    request.path ===
+                    "/api/people/tomas%40northpier.example?thread=menu",
+            ),
+        ).toBe(true);
+
+        // The pointer goes over to the card, which stays, and away from it
+        fireEvent.pointerLeave(name);
+        fireEvent.pointerEnter(card()!);
+        act(() => vi.advanceTimersByTime(CARD_CLOSE));
+        expect(card()).toBeInTheDocument();
+        fireEvent.pointerLeave(card()!);
+        act(() => vi.advanceTimersByTime(CARD_CLOSE));
+        expect(card()).toBeNull();
+    });
+
+    it("opens the card at once on a press, and closes it with Esc and on scroll", async () => {
+        server();
+        await opened();
+        const card = () =>
+            screen.queryByRole("dialog", { name: "About Tomás Reis" });
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "About Tomás Reis" }),
+        );
+        expect(card()).toBeInTheDocument();
+        expect(card()).toHaveTextContent("tomas@northpier.example");
+        press("Escape");
+        expect(card()).toBeNull();
+        expect(subject()).toBe(VIEWS.menu);
+
+        fireEvent.click(screen.getByRole("button", { name: "Tomás Reis" }));
+        fireEvent.scroll(document);
+        expect(card()).toBeNull();
+    });
+
+    it("writes to the person of a card, shows all their emails, and opens another", async () => {
+        const requests = server({
+            "GET /api/people/tomas%40northpier.example": () => [
+                200,
+                {
+                    address: "tomas@northpier.example",
+                    from_them: 3,
+                    from_you: 1,
+                    files: 0,
+                    automatic: false,
+                    sent: null,
+                    conversations: [
+                        {
+                            ...message({
+                                id: "contract-1",
+                                thread: "contract",
+                            }),
+                            subject: VIEWS.contract,
+                        },
+                    ],
+                },
+            ],
+        });
+        await opened();
+        const open = async () => {
+            fireEvent.click(
+                screen.getByRole("button", { name: "About Tomás Reis" }),
+            );
+            return screen.findByRole("dialog", { name: "About Tomás Reis" });
+        };
+
+        await open();
+        fireEvent.click(screen.getByRole("button", { name: "Write" }));
+        expect(screen.getByRole("combobox", { name: "To" })).toHaveValue(
+            "Tomás Reis <tomas@northpier.example>",
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+
+        await open();
+        fireEvent.click(
+            await screen.findByRole("button", { name: /^Can you look/ }),
+        );
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+
+        await open();
+        fireEvent.click(screen.getByRole("button", { name: "See all emails" }));
+        await waitFor(() =>
+            expect(
+                requests.some((request) =>
+                    request.path.includes("q=tomas%40northpier.example"),
+                ),
+            ).toBe(true),
+        );
+    });
+
+    it("tells the checks of the person's email, and keeps the card when nothing more comes", async () => {
+        server({
+            "GET /api/conversations/menu": () => [
+                200,
+                {
+                    thread: "menu",
+                    messages: [
+                        message({
+                            id: "menu-1",
+                            thread: "menu",
+                            checks: {
+                                spf: "pass",
+                                dkim: "fail",
+                                dmarc: "fail",
+                            },
+                        }),
+                    ],
+                },
+            ],
+            "GET /api/people/tomas%40northpier.example": () => [500, {}],
+        });
+        renderPage();
+        await waitFor(() => expect(subject()).toBe(VIEWS.menu));
+
+        fireEvent.click(screen.getByRole("button", { name: "Tomás Reis" }));
+
+        const card = screen.getByRole("dialog", { name: "About Tomás Reis" });
+        expect(card).toHaveTextContent("tomas@northpier.example");
+        expect(card).not.toHaveTextContent("Messages");
+    });
+
+    it("drops what comes for a card closed already", async () => {
+        let answer: (value: [number, unknown]) => void = () => {};
+        server({
+            "GET /api/people/tomas%40northpier.example": () =>
+                new Promise((resolve) => (answer = resolve)),
+        });
+        await opened();
+
+        fireEvent.click(screen.getByRole("button", { name: "Tomás Reis" }));
+        press("Escape");
+        await act(async () =>
+            answer([
+                200,
+                {
+                    address: "tomas@northpier.example",
+                    from_them: 1,
+                    from_you: 0,
+                    files: 0,
+                    automatic: false,
+                    sent: null,
+                    conversations: [],
+                },
+            ]),
+        );
+
+        expect(screen.queryByRole("dialog", { name: /^About/ })).toBeNull();
     });
 
     it("searches as the user types, once the typing rests", async () => {

@@ -90,3 +90,16 @@
     gap: 10px;
     margin: 16px 0 4px;
 }
+
+/* A name tells of its person when pointed at or pressed. */
+button.who,
+button.avatar {
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+
+button.who:hover {
+    text-decoration: underline;
+}

@@ -66,6 +66,25 @@ export type UnreadCounts = {
 };
 
 /**
+ * What the mailbox holds of a person, as their card shows it.
+ */
+export type PersonStats = {
+    address: string;
+    from_them: number;
+    from_you: number;
+    files: number;
+    automatic: boolean;
+    /**
+     * Emails in the Sent folder, when the person is the user.
+     */
+    sent: number | null;
+    /**
+     * The newest email of a few of their other conversations.
+     */
+    conversations: Entry[];
+};
+
+/**
  * A file attached to an email.
  */
 export type FileView = {

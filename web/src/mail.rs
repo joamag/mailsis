@@ -12,8 +12,8 @@ use axum::{
 };
 use mail_parser::MimeHeaders;
 use mailsis_utils::{
-    Conversation, ConversationPage, ConversationQuery, Folder, MessageKind, UnreadCounts,
-    PAGE_LIMIT,
+    Conversation, ConversationPage, ConversationQuery, Folder, MessageKind, PersonStats,
+    UnreadCounts, PAGE_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -27,6 +27,12 @@ use crate::{
 
 /// Longest search accepted, in characters.
 const SEARCH_LENGTH: usize = 200;
+
+/// Longest address of a person looked up, in characters.
+const ADDRESS_LENGTH: usize = 320;
+
+/// How many other conversations with a person their card shows.
+const PERSON_CONVERSATIONS: i64 = 3;
 
 /// Most emails changed by a single request.
 const UPDATE_LIMIT: usize = 1000;
@@ -168,6 +174,38 @@ pub async fn conversation(
         messages.push(view);
     }
     Ok(Json(json!({ "thread": thread, "messages": messages })).into_response())
+}
+
+/// The conversation shown, left out of the other conversations with a person.
+#[derive(Debug, Deserialize)]
+pub struct PersonParams {
+    pub thread: Option<String>,
+}
+
+/// Returns what the mailbox holds of a person, as their card shows it: the
+/// emails from them and to them, the files they sent, and a few of their
+/// other conversations.
+pub async fn person(
+    State(state): State<SharedState>,
+    session: Session,
+    Path(address): Path<String>,
+    Query(params): Query<PersonParams>,
+) -> Result<Json<PersonStats>, ApiError> {
+    let address = address.trim().to_lowercase();
+    if address.is_empty() || address.chars().count() > ADDRESS_LENGTH {
+        return Err(ApiError::BadRequest("address"));
+    }
+    Ok(Json(
+        state
+            .mailbox
+            .person(
+                &session.address,
+                &address,
+                params.thread.as_deref(),
+                PERSON_CONVERSATIONS,
+            )
+            .await?,
+    ))
 }
 
 /// Returns the raw content of an email, as it is stored.
@@ -611,6 +649,72 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _) = get(&app, &cookie, "/api/conversations/contract?trash=true").await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn test_person() {
+        let (app, cookie, _) = signed_in().await;
+        let (status, body) = get(
+            &app,
+            &cookie,
+            "/api/people/Tomas@Northpier.example?thread=other",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let person: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(person["address"], "tomas@northpier.example");
+        assert_eq!(person["from_them"], 2);
+        assert_eq!(person["from_you"], 0);
+        assert_eq!(person["automatic"], false);
+        assert_eq!(person["sent"], Value::Null);
+        assert_eq!(
+            person["conversations"][0]["thread"],
+            "menu-1@northpier.example"
+        );
+
+        // The conversation shown is left out
+        let (_, body) = get(
+            &app,
+            &cookie,
+            "/api/people/tomas@northpier.example?thread=menu-1@northpier.example",
+        )
+        .await;
+        let person: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(person["conversations"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn test_person_reaches_only_the_own_mailbox() {
+        let (app, cookie, _) = signed_in().await;
+        let (_, body) = get(&app, &cookie, "/api/people/ravi@example.com").await;
+        let person: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(person["from_them"], 0);
+        assert_eq!(person["conversations"], json!([]));
+
+        let (_, body) = get(&app, &cookie, "/api/people/nora@example.com").await;
+        let person: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(person["sent"], 0);
+
+        let (status, _, _) = app
+            .request(
+                Method::GET,
+                "/api/people/tomas@northpier.example",
+                &[],
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_person_invalid() {
+        let (app, cookie, _) = signed_in().await;
+        let long = format!("/api/people/{}@example.com", "a".repeat(320));
+        for uri in ["/api/people/%20", long.as_str()] {
+            let (status, body) = get(&app, &cookie, uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert!(body.contains("address"), "{uri}");
+        }
     }
 
     #[tokio::test]

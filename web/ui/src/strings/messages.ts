@@ -372,4 +372,34 @@ export const messages = {
         everything: (query: string) => `Show every email with "${query}"`,
         nothing: 'Nothing found. Try "archive" or a name.',
     },
+    person: {
+        label: (name: string) => `About ${name}`,
+        you: "This is you",
+        automatic: "Automatic sender",
+        first: "First time writing to you",
+        wrote: "You wrote to them",
+        each: "You write to each other",
+        writes: "Writes to you",
+        copy: "Copy",
+        copied: "Copied",
+        sender: "Sender",
+        verified: "Verified by SPF, DKIM and DMARC",
+        failed: "Failed the DKIM and DMARC checks",
+        messages: "Messages",
+        counted: (them: number, you: number) =>
+            [them && `${them} from them`, you && `${you} from you`]
+                .filter(Boolean)
+                .join(", "),
+        files: "Files",
+        received: (count: number) => `${count} received`,
+        inbox: "Inbox",
+        unread: (count: number) =>
+            `${count} unread email${count === 1 ? "" : "s"}`,
+        sent: "Sent",
+        inSent: (count: number) =>
+            `${count} email${count === 1 ? "" : "s"} in the Sent folder`,
+        others: "Other emails",
+        write: "Write",
+        all: "See all emails",
+    },
 };

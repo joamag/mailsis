@@ -473,4 +473,62 @@ describe("Conversation", () => {
 
         expect(screen.queryByText("Just now")).toBeNull();
     });
+
+    it("tells of the person whose name or avatar is pointed at or pressed", () => {
+        const onPerson = vi.fn();
+        const onPersonLeave = vi.fn();
+        renderConversation({
+            conversation: view(message(), message({ id: "own", from: NORA })),
+            onPerson,
+            onPersonLeave,
+        });
+        const name = screen.getByRole("button", { name: "Tomás Reis" });
+        const tomas = {
+            name: "Tomás Reis",
+            address: "tomas@northpier.example",
+        };
+
+        fireEvent.pointerEnter(name, { pointerType: "touch" });
+        expect(onPerson).not.toHaveBeenCalled();
+
+        fireEvent.pointerEnter(name, { pointerType: "mouse" });
+        fireEvent.pointerLeave(name);
+        fireEvent.click(
+            screen.getByRole("button", { name: "About Tomás Reis" }),
+        );
+        fireEvent.click(screen.getByRole("button", { name: "You" }));
+
+        expect(onPerson.mock.calls).toEqual([
+            [tomas, name.closest("header"), false],
+            [
+                tomas,
+                screen.getByRole("button", { name: "About Tomás Reis" }),
+                true,
+            ],
+            [
+                ME,
+                screen.getByRole("button", { name: "You" }).closest("header"),
+                true,
+            ],
+        ]);
+        expect(onPersonLeave).toHaveBeenCalledOnce();
+    });
+
+    it("leaves names and avatars as text when nobody listens", () => {
+        renderConversation();
+
+        expect(screen.queryByRole("button", { name: "Tomás Reis" })).toBeNull();
+        expect(screen.getByText("Tomás Reis")).toBeInTheDocument();
+    });
+
+    it("leaves the pointer leaving a name to nobody when nobody listens for it", () => {
+        const onPerson = vi.fn();
+        renderConversation({ onPerson });
+
+        expect(() =>
+            fireEvent.pointerLeave(
+                screen.getByRole("button", { name: "Tomás Reis" }),
+            ),
+        ).not.toThrow();
+    });
 });

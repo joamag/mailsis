@@ -1,0 +1,118 @@
+.card {
+    position: fixed;
+    z-index: 35;
+    width: 350px;
+    max-width: calc(100vw - 16px);
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--bg);
+    box-shadow: 0 18px 60px var(--shade);
+    animation: grow var(--enter) var(--ease);
+}
+
+.card header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.card header div {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.card header b {
+    font-size: 17px;
+    font-weight: 650;
+}
+
+.card header small {
+    color: var(--text-quiet);
+}
+
+.address {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 12px 0;
+}
+
+.address span {
+    flex: 1;
+    overflow: hidden;
+    color: var(--text-quiet);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.card dl {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 6px 14px;
+    margin: 0 0 12px;
+    font-size: 14.5px;
+}
+
+.card dt {
+    color: var(--text-quiet);
+}
+
+.card dd {
+    margin: 0;
+}
+
+.yes {
+    color: var(--good);
+}
+
+.no {
+    color: var(--bad);
+}
+
+.card h4 {
+    margin: 4px 0;
+    color: var(--text-quiet);
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+.other {
+    display: flex;
+    gap: 12px;
+    width: 100%;
+    padding: 7px 8px;
+    border-radius: 9px;
+    text-align: left;
+}
+
+.other:hover {
+    background: var(--hover);
+}
+
+.other span {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.other time {
+    color: var(--text-quiet);
+    font-size: 13.5px;
+}
+
+.card footer {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-top: 12px;
+}
+
+@keyframes grow {
+    from {
+        opacity: 0;
+        transform: translateY(-4px) scale(0.98);
+    }
+}
