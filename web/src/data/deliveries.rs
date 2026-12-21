@@ -189,6 +189,24 @@ impl Deliveries {
             .collect()
     }
 
+    /// Takes a delivery for a try, if it is still due as it was seen, with
+    /// `next_try` then, keeping it until `until`, and tells whether it was
+    /// taken, so that two tries never take the same one.
+    pub async fn claim(&self, id: &str, next_try: i64, until: i64) -> DataResult<bool> {
+        let result = sqlx::query(&self.database.sql(
+            "UPDATE deliveries SET next_try = ? WHERE id = ? AND next_try = ? \
+             AND state IN (?, ?)",
+        ))
+        .bind(until)
+        .bind(id)
+        .bind(next_try)
+        .bind(DeliveryState::Sending.as_str())
+        .bind(DeliveryState::Retrying.as_str())
+        .execute(self.database.pool())
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Records how a try of a delivery ended, its tries so far, and when it
     /// is tried again.
     pub async fn update(
@@ -375,5 +393,35 @@ mod tests {
             .unwrap()
             .iter()
             .all(|record| record.id != due[1].id));
+    }
+
+    #[tokio::test]
+    async fn test_claim() {
+        let (data, _, _temp_dir) = test_data().await;
+        let deliveries = &data.deliveries;
+        deliveries
+            .create("nora@example.com", "m1", "a@b.c", &SENDING, 10)
+            .await
+            .unwrap();
+        let due = deliveries.due(10, 10).await.unwrap();
+
+        // Only one try takes it, and it waits until its time
+        assert!(deliveries.claim(&due[0].id, 10, 500).await.unwrap());
+        assert!(!deliveries.claim(&due[0].id, 10, 500).await.unwrap());
+        assert!(deliveries.due(499, 10).await.unwrap().is_empty());
+        assert_eq!(deliveries.due(500, 10).await.unwrap().len(), 1);
+
+        // One that ended can't be taken
+        let delivered = Outcome {
+            state: DeliveryState::Delivered,
+            reason: "",
+            host: "mx.b.c",
+            encrypted: true,
+        };
+        deliveries
+            .update(&due[0].id, &delivered, 1, 600, 600)
+            .await
+            .unwrap();
+        assert!(!deliveries.claim(&due[0].id, 600, 900).await.unwrap());
     }
 }

@@ -11,10 +11,15 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use chrono::Utc;
 use mail_auth::{common::cache::NoCache, MessageAuthenticator, MX};
+use mailsis_utils::MailboxError;
 use serde::Serialize;
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{
+        AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+        BufReader,
+    },
     net::TcpStream,
+    task::JoinSet,
     time::{sleep, timeout},
 };
 use tokio_rustls::{
@@ -40,17 +45,32 @@ const SMTP_PORT: u16 = 25;
 /// Time to connect to a server, and to wait for each of its answers.
 const WAIT: Duration = Duration::from_secs(60);
 
+/// Time to deliver an email to one server, from connecting to the end, so
+/// that a server answering slowly can't hold a delivery for hours.
+const ATTEMPT: Duration = Duration::from_secs(10 * 60);
+
+/// Time a delivery is kept by the try that took it, in milliseconds, longer
+/// than the tries on every server of its domain, after which another try
+/// may take it, as when the server stopped in the middle.
+const LEASE: i64 = ATTEMPT.as_millis() as i64 * SERVERS as i64 + 5 * 60 * 1000;
+
 /// Time between two looks at the deliveries whose time came.
 const TICK: Duration = Duration::from_secs(5);
 
 /// Mail servers of a domain tried in one attempt, in order of preference.
 const SERVERS: usize = 3;
 
-/// Deliveries tried in one look at the queue.
-const DELIVERIES: i64 = 10;
+/// Deliveries tried at once.
+const DELIVERIES: usize = 10;
 
 /// Lines of an answer read at most, so that a server can't send one forever.
 const LINES: usize = 100;
+
+/// Bytes of a line of an answer read at most, twice what RFC 5321 allows.
+const LINE_LENGTH: u64 = 1024;
+
+/// Characters of the reason of a failure kept, as the other server wrote it.
+const REASON_LENGTH: usize = 1000;
 
 /// A delivery, as the interface shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -280,7 +300,8 @@ impl Reply {
     /// Turns an answer that isn't what was expected into a failure, a
     /// refusal for the codes of 500 and over.
     fn failure(&self) -> Failure {
-        let reason = format!("{} ({})", self.lines.join(" "), self.code);
+        let text: String = self.lines.join(" ").chars().take(REASON_LENGTH).collect();
+        let reason = format!("{text} ({})", self.code);
         if self.code >= 500 {
             Failure::Permanent(reason)
         } else {
@@ -295,7 +316,7 @@ async fn read_reply<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Reply, Fa
     let mut line = String::new();
     loop {
         line.clear();
-        let read = timeout(WAIT, reader.read_line(&mut line))
+        let read = timeout(WAIT, (&mut *reader).take(LINE_LENGTH).read_line(&mut line))
             .await
             .map_err(|_| Failure::Transient("The other server stopped answering".to_string()))?
             .map_err(|failure| Failure::Transient(format!("The connection failed: {failure}")))?;
@@ -304,9 +325,17 @@ async fn read_reply<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Reply, Fa
                 "The other server closed the connection".to_string(),
             ));
         }
-        let code = line[..3]
-            .parse()
-            .map_err(|_| Failure::Transient("The other server answered nonsense".to_string()))?;
+        if !line.ends_with('\n') && read as u64 == LINE_LENGTH {
+            return Err(Failure::Transient(
+                "The other server answered a line too long".to_string(),
+            ));
+        }
+        // Take the code from three digits only, as a byte slice could cut a character
+        let code = line
+            .get(..3)
+            .filter(|code| code.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|code| code.parse().ok())
+            .ok_or_else(|| Failure::Transient("The other server answered nonsense".to_string()))?;
         let more = line.as_bytes().get(3) == Some(&b'-');
         lines.push(line.get(4..).unwrap_or_default().trim().to_string());
         if !more {
@@ -407,9 +436,9 @@ pub async fn deliver_to(
     command(&mut plain, "STARTTLS", &[220]).await?;
     let name = ServerName::try_from(host.to_string())
         .map_err(|_| Failure::Transient(format!("The name {host} isn't valid")))?;
-    let secure = tls
-        .connect(name, plain.into_inner())
+    let secure = timeout(WAIT, tls.connect(name, plain.into_inner()))
         .await
+        .map_err(|_| Failure::Transient("STARTTLS took too long".to_string()))?
         .map_err(|failure| Failure::Transient(format!("STARTTLS failed: {failure}")))?;
     let mut secure = BufReader::new(secure);
     command(&mut secure, &format!("EHLO {hostname}"), &[250]).await?;
@@ -434,17 +463,25 @@ async fn attempt(
         Failure::Transient("No server to try".to_string()),
     );
     for (host, port) in servers {
-        match deliver_to(
-            &host,
-            port,
-            &delivery.hostname,
-            from,
-            recipient,
-            raw,
-            &delivery.tls,
+        let tried = timeout(
+            ATTEMPT,
+            deliver_to(
+                &host,
+                port,
+                &delivery.hostname,
+                from,
+                recipient,
+                raw,
+                &delivery.tls,
+            ),
         )
         .await
-        {
+        .unwrap_or_else(|_| {
+            Err(Failure::Transient(
+                "The other server took too long".to_string(),
+            ))
+        });
+        match tried {
             Ok(encrypted) => return Ok((host, encrypted)),
             Err(Failure::Permanent(reason)) => return Err((host, Failure::Permanent(reason))),
             Err(failure) => last = (host, failure),
@@ -453,88 +490,123 @@ async fn attempt(
     Err(last)
 }
 
-/// Tries the deliveries whose time came, each once, and returns how many.
-pub async fn deliver_due(state: &SharedState) -> Result<usize, ApiError> {
-    let due = state
+/// Tries a delivery once, and records how it ended.
+async fn deliver(state: SharedState, delivery: DeliveryRecord) -> Result<(), ApiError> {
+    let DeliveryRecord {
+        id,
+        account,
+        message,
+        recipient,
+        created,
+        ..
+    } = &delivery;
+    let attempts = delivery.attempts + 1;
+
+    let result = match state.mailbox.raw(account, message).await {
+        Ok(raw) => attempt(&state.delivery, account, recipient, &raw).await,
+        Err(MailboxError::NotFound) => Err((
+            String::new(),
+            Failure::Permanent("The email was deleted before it could be delivered".to_string()),
+        )),
+        Err(failure) => Err((
+            String::new(),
+            Failure::Transient(format!("The email couldn't be read: {failure}")),
+        )),
+    };
+    let now = Utc::now().timestamp_millis();
+    let (next, reason, host, encrypted, next_try) = match result {
+        Ok((host, encrypted)) => {
+            info!(recipient = %recipient, host = %host, "Email delivered");
+            (
+                DeliveryState::Delivered,
+                String::new(),
+                host,
+                encrypted,
+                now,
+            )
+        }
+        Err((host, failure)) => {
+            let given_up = now - *created >= state.delivery.give_up;
+            let next = match failure {
+                Failure::Permanent(_) => DeliveryState::Failed,
+                Failure::Transient(_) if given_up => DeliveryState::Failed,
+                Failure::Transient(_) => DeliveryState::Retrying,
+            };
+            warn!(
+                recipient = %recipient,
+                reason = failure.reason(),
+                state = next.as_str(),
+                "Delivery failed"
+            );
+            let next_try = now + state.delivery.wait(attempts);
+            (next, failure.reason().to_string(), host, false, next_try)
+        }
+    };
+    let outcome = Outcome {
+        state: next,
+        reason: &reason,
+        host: &host,
+        encrypted,
+    };
+    state
         .data
         .deliveries
-        .due(Utc::now().timestamp_millis(), DELIVERIES)
+        .update(id, &outcome, attempts, next_try, now)
         .await?;
-    for delivery in &due {
-        let DeliveryRecord {
-            id,
-            account,
-            message,
-            recipient,
-            created,
-            ..
-        } = delivery;
-        let attempts = delivery.attempts + 1;
-
-        let result = match state.mailbox.raw(account, message).await {
-            Ok(raw) => attempt(&state.delivery, account, recipient, &raw).await,
-            Err(_) => Err((
-                String::new(),
-                Failure::Permanent(
-                    "The email was deleted before it could be delivered".to_string(),
-                ),
-            )),
-        };
-        let now = Utc::now().timestamp_millis();
-        let (next, reason, host, encrypted, next_try) = match result {
-            Ok((host, encrypted)) => {
-                info!(recipient = %recipient, host = %host, "Email delivered");
-                (
-                    DeliveryState::Delivered,
-                    String::new(),
-                    host,
-                    encrypted,
-                    now,
-                )
-            }
-            Err((host, failure)) => {
-                let given_up = now - *created >= state.delivery.give_up;
-                let next = match failure {
-                    Failure::Permanent(_) => DeliveryState::Failed,
-                    Failure::Transient(_) if given_up => DeliveryState::Failed,
-                    Failure::Transient(_) => DeliveryState::Retrying,
-                };
-                warn!(
-                    recipient = %recipient,
-                    reason = failure.reason(),
-                    state = next.as_str(),
-                    "Delivery failed"
-                );
-                let next_try = now + state.delivery.wait(attempts);
-                (next, failure.reason().to_string(), host, false, next_try)
-            }
-        };
-        let outcome = Outcome {
-            state: next,
-            reason: &reason,
-            host: &host,
-            encrypted,
-        };
-        state
-            .data
-            .deliveries
-            .update(id, &outcome, attempts, next_try, now)
-            .await?;
-        state.events.changed(account);
-    }
-    Ok(due.len())
+    state.events.changed(account);
+    Ok(())
 }
 
-/// Tries the deliveries whose time came, until the server stops.
+/// Logs how a try that ran on its own ended, when it failed or panicked.
+fn report(result: Result<Result<(), ApiError>, tokio::task::JoinError>) {
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(failure)) => error!(error = ?failure, "Failed to deliver an email"),
+        Err(failure) => error!(error = %failure, "A delivery stopped halfway"),
+    }
+}
+
+/// Starts the deliveries whose time came, as many as `running` has room
+/// for, each taken for a while so that no other try takes it meanwhile,
+/// and returns how many.
+pub async fn deliver_due(
+    state: &SharedState,
+    running: &mut JoinSet<Result<(), ApiError>>,
+) -> Result<usize, ApiError> {
+    let free = DELIVERIES.saturating_sub(running.len());
+    if free == 0 {
+        return Ok(0);
+    }
+    let now = Utc::now().timestamp_millis();
+    let due = state.data.deliveries.due(now, free as i64).await?;
+    let mut count = 0;
+    for delivery in due {
+        if state
+            .data
+            .deliveries
+            .claim(&delivery.id, delivery.next_try, now + LEASE)
+            .await?
+        {
+            running.spawn(deliver(state.clone(), delivery));
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Tries the deliveries whose time came, up to `DELIVERIES` at once, until
+/// the server stops, so that a slow server holds up only its own.
 pub fn spawn_delivery(state: SharedState) {
     tokio::spawn(async move {
+        let mut running = JoinSet::new();
         loop {
-            if let Err(failure) = deliver_due(&state).await {
+            if let Err(failure) = deliver_due(&state, &mut running).await {
                 error!(error = ?failure, "Failed to deliver emails");
             }
             tokio::select! {
                 _ = state.sending.wake.notified() => {}
                 _ = sleep(TICK) => {}
+                Some(result) = running.join_next(), if !running.is_empty() => report(result),
             }
         }
     });
@@ -793,6 +865,28 @@ pub mod tests {
             read_reply(&mut reader).await,
             Err(Failure::Transient(_))
         ));
+
+        // Nor send a line without end
+        let long = format!("250 {}\r\n", "x".repeat(LINE_LENGTH as usize));
+        let mut reader = BufReader::new(long.as_bytes());
+        assert_eq!(
+            read_reply(&mut reader).await,
+            Err(Failure::Transient(
+                "The other server answered a line too long".to_string()
+            ))
+        );
+
+        // A code is three digits, whatever characters follow
+        for nonsense in ["25é OK\r\n", "2€\r\n", "+25 OK\r\n", "é\r\n"] {
+            let mut reader = BufReader::new(nonsense.as_bytes());
+            assert_eq!(
+                read_reply(&mut reader).await,
+                Err(Failure::Transient(
+                    "The other server answered nonsense".to_string()
+                )),
+                "{nonsense}"
+            );
+        }
     }
 
     #[test]
@@ -808,6 +902,16 @@ pub mod tests {
         assert_eq!(
             reply(451).failure(),
             Failure::Transient("5.1.1 No such user (451)".to_string())
+        );
+
+        // The reason of the other server is kept short
+        let long = Reply {
+            code: 550,
+            lines: vec!["é".repeat(REASON_LENGTH * 2)],
+        };
+        assert_eq!(
+            long.failure(),
+            Failure::Permanent(format!("{} (550)", "é".repeat(REASON_LENGTH)))
         );
     }
 
@@ -956,12 +1060,31 @@ pub mod tests {
         .unwrap()
     }
 
+    /// Tries the deliveries whose time came, all at once, and returns how
+    /// many, once all ended.
+    async fn deliver_all(state: &SharedState) -> usize {
+        let mut running = JoinSet::new();
+        let count = deliver_due(state, &mut running).await.unwrap();
+        while let Some(result) = running.join_next().await {
+            result.unwrap().unwrap();
+        }
+        count
+    }
+
     #[tokio::test]
     async fn test_deliver_due() {
         let (app, received) = sent_outside(accepting(true)).await;
         assert_eq!(deliveries(&app).await[0].state, DeliveryState::Sending);
 
-        assert_eq!(deliver_due(&app.state).await.unwrap(), 1);
+        // A worker with no room left starts nothing
+        let mut running = JoinSet::new();
+        for _ in 0..DELIVERIES {
+            running.spawn(std::future::pending::<Result<(), ApiError>>());
+        }
+        assert_eq!(deliver_due(&app.state, &mut running).await.unwrap(), 0);
+        running.abort_all();
+
+        assert_eq!(deliver_all(&app.state).await, 1);
         let delivered = &deliveries(&app).await[0];
         assert_eq!(delivered.state, DeliveryState::Delivered);
         assert_eq!(delivered.host, "127.0.0.1");
@@ -971,7 +1094,7 @@ pub mod tests {
         assert!(message.data.contains("Hello"));
 
         // Nothing is tried twice
-        assert_eq!(deliver_due(&app.state).await.unwrap(), 0);
+        assert_eq!(deliver_all(&app.state).await, 0);
     }
 
     #[tokio::test]
@@ -981,7 +1104,7 @@ pub mod tests {
             rcpt: "451 4.7.1 Greylisted, try again",
         })
         .await;
-        deliver_due(&app.state).await.unwrap();
+        deliver_all(&app.state).await;
         let waiting = &deliveries(&app).await[0];
         assert_eq!(waiting.state, DeliveryState::Retrying);
         assert_eq!(waiting.reason, "4.7.1 Greylisted, try again (451)");
@@ -989,14 +1112,14 @@ pub mod tests {
         assert!(wait > 50_000 && wait <= 60_000, "{wait}");
 
         // It waits for its time
-        assert_eq!(deliver_due(&app.state).await.unwrap(), 0);
+        assert_eq!(deliver_all(&app.state).await, 0);
 
         // Once the time to give up passes, it is given up
         sqlx::query("UPDATE deliveries SET next_try = 0, created = 0")
             .execute(app.state.mailbox.database().pool())
             .await
             .unwrap();
-        deliver_due(&app.state).await.unwrap();
+        deliver_all(&app.state).await;
         assert_eq!(deliveries(&app).await[0].state, DeliveryState::Failed);
     }
 
@@ -1007,7 +1130,7 @@ pub mod tests {
             rcpt: "550 5.1.1 No such user",
         })
         .await;
-        deliver_due(&app.state).await.unwrap();
+        deliver_all(&app.state).await;
         let failed = &deliveries(&app).await[0];
         assert_eq!(failed.state, DeliveryState::Failed);
         assert_eq!(failed.reason, "5.1.1 No such user (550)");
@@ -1030,12 +1153,50 @@ pub mod tests {
             .delete("nora@example.com", &ids)
             .await
             .unwrap();
-        deliver_due(&app.state).await.unwrap();
+        deliver_all(&app.state).await;
         let failed = &deliveries(&app).await[0];
         assert_eq!(failed.state, DeliveryState::Failed);
         assert_eq!(
             failed.reason,
             "The email was deleted before it could be delivered"
         );
+    }
+
+    #[tokio::test]
+    async fn test_deliver_due_unreadable() {
+        let (app, _) = sent_outside(accepting(false)).await;
+        let sent = app
+            .state
+            .mailbox
+            .entries("nora@example.com", mailsis_utils::Folder::Sent)
+            .await
+            .unwrap();
+        let path = app
+            .state
+            .root
+            .join(mailsis_utils::safe_user("nora@example.com"))
+            .join(format!("{}.eml", sent[0].id));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+
+        // An email that can't be read now, and isn't gone, may be read later
+        deliver_all(&app.state).await;
+        let waiting = &deliveries(&app).await[0];
+        assert_eq!(waiting.state, DeliveryState::Retrying);
+        assert!(waiting.reason.starts_with("The email couldn't be read: "));
+    }
+
+    #[tokio::test]
+    async fn test_spawn_delivery() {
+        let (app, received) = sent_outside(accepting(false)).await;
+        spawn_delivery(app.state.clone());
+        for _ in 0..100 {
+            if deliveries(&app).await[0].state == DeliveryState::Delivered {
+                assert_eq!(received.lock().unwrap().len(), 1);
+                return;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+        panic!("The delivery was never tried");
     }
 }
