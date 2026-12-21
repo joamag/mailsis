@@ -104,4 +104,12 @@ describe("MailTemplate", () => {
             screen.getByRole("dialog", { name: "Raw message" }),
         ).toBeInTheDocument();
     });
+
+    it("marks the open email, which grows out of its row as it opens", () => {
+        render(<MailTemplate {...props({ reading: true })} />);
+
+        expect(
+            screen.getByRole("article", { name: "Open email" }),
+        ).toHaveAttribute("data-motion", "read");
+    });
 });

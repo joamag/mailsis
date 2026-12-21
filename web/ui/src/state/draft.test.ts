@@ -17,6 +17,7 @@ import {
     prefixed,
     quoteOf,
     recipients,
+    repliedOf,
     replyDraft,
     valid,
     written,
@@ -226,13 +227,43 @@ describe("answeredOf", () => {
     });
 });
 
-describe("othersOf", () => {
-    it("names everyone an email went to but the user and its sender", () => {
-        expect(othersOf(MENU.messages[0], ME)).toEqual([SOFIA, RAVI]);
-        expect(othersOf(MENU.messages[1], ME)).toEqual([
+describe("repliedOf", () => {
+    it("answers the sender of an email", () => {
+        expect(repliedOf(MENU.messages[0], ME)).toEqual([
             { name: "Tomás Reis", address: "tomas@northpier.example" },
         ]);
+    });
+
+    it("answers the people an email of the user's own went to", () => {
+        expect(repliedOf(MENU.messages[1], ME)).toEqual([
+            { name: "Tomás Reis", address: "tomas@northpier.example" },
+        ]);
+    });
+
+    it("answers the user's own email to nobody else as the user", () => {
+        const alone = message({
+            from: { name: "Nora Vale", address: ME },
+            to: [],
+        });
+
+        expect(repliedOf(alone, ME)).toEqual([alone.from]);
+    });
+});
+
+describe("othersOf", () => {
+    it("names everyone an email went to but the user and who a reply goes to", () => {
+        expect(othersOf(MENU.messages[0], ME)).toEqual([SOFIA, RAVI]);
         expect(othersOf(message(), ME)).toEqual([]);
+    });
+
+    it("names the Cc of an email of the user's own, its recipients answered already", () => {
+        const own = message({
+            from: { name: "Nora Vale", address: ME },
+            to: [SOFIA],
+            cc: [RAVI, { name: "Nora Vale", address: ME }],
+        });
+
+        expect(othersOf(own, ME)).toEqual([RAVI]);
     });
 });
 
@@ -324,6 +355,25 @@ describe("replyDraft", () => {
             ),
         });
         expect(draft.replyTo).toBeUndefined();
+    });
+
+    it("answers the user's own email to the people it went to", () => {
+        const sent = {
+            thread: "sent",
+            messages: [
+                message({
+                    id: "sent-1",
+                    from: { name: "Nora Vale", address: ME },
+                    to: [SOFIA, RAVI],
+                }),
+            ],
+        };
+
+        expect(replyDraft("reply", sent, ME, NOW)).toMatchObject({
+            to: "Sofia Marchetti <sofia@example.com>, Ravi Menon <ravi@example.com>",
+            who: "Sofia Marchetti",
+            replyTo: "sent-1",
+        });
     });
 
     it("names who an email without a name is from by their address", () => {

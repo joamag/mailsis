@@ -1,12 +1,13 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Conversation } from "../api/types";
 import { NORA, fakeApi } from "../test/api";
 import type { Routes } from "../test/api";
 import { FakeEventSource } from "../test/events";
 import { conversation, message, page } from "../test/mail";
+import { endTransitions, fakeTransitions } from "../test/motion";
 import { MailProvider, useMail } from "./MailProvider";
 import { VIEW_KEY } from "./preferences";
 import { PreferencesProvider } from "./PreferencesProvider";
@@ -26,7 +27,7 @@ function Probe() {
     const mail = useMail();
     const session = useSession();
     const toasting = useToast();
-    useEffect(() => {
+    useLayoutEffect(() => {
         kept.mail = mail;
         kept.toast = toasting;
     });
@@ -128,6 +129,8 @@ const ready = async () => {
     renderProvider();
     await waitFor(() => expect(text("rows")).toBe("a,b,c"));
 };
+
+afterEach(endTransitions);
 
 describe("MailProvider", () => {
     it("asks for the first page and the counts of the inbox as it starts", async () => {
@@ -674,9 +677,36 @@ describe("MailProvider", () => {
         expect(source.closed).toBe(true);
     });
 
+    it("slides the new email the server pushes in, as its transition draws it", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const started = fakeTransitions();
+        let inbox = ["a", "b"];
+        server({
+            "GET /api/conversations": () => [
+                200,
+                page(inbox.map((thread) => conversation(thread))),
+            ],
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("a,b"));
+
+        inbox = ["new", "a", "b"];
+        act(() => FakeEventSource.sources[0].emit("mail"));
+
+        await waitFor(() => expect(started).toHaveLength(1));
+        expect(document.documentElement.dataset.move).toBe("arrive");
+        expect(text("rows")).toBe("a,b");
+
+        act(() => started[0].draw());
+        expect(text("rows")).toBe("new,a,b");
+        expect(text("fresh")).toBe("new");
+    });
+
     it("draws a push without new email at once", async () => {
         vi.stubGlobal("EventSource", FakeEventSource);
         FakeEventSource.sources = [];
+        const started = fakeTransitions();
         let inbox = [conversation("a"), conversation("b")];
         server({ "GET /api/conversations": () => [200, page(inbox)] });
         renderProvider();
@@ -687,6 +717,7 @@ describe("MailProvider", () => {
 
         await waitFor(() => expect(text("flags")).toBe("u,"));
         expect(text("fresh")).toBe("");
+        expect(started).toHaveLength(0);
     });
 
     it("signs out when a push finds the session ended", async () => {

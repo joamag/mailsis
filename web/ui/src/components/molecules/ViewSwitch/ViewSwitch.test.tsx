@@ -81,4 +81,22 @@ describe("ViewSwitch", () => {
         expect(thumb.style.transform).toBe("translateX(-3px)");
         expect(thumb.style.width).toBe("0px");
     });
+
+    it("names each view, so that it stays over the thumb as the screen moves", () => {
+        render(
+            <ViewSwitch
+                view="split"
+                labels={LABELS}
+                keys={KEYS}
+                groupLabel="View"
+                onChange={() => {}}
+            />,
+        );
+
+        expect(
+            screen
+                .getAllByRole("button")
+                .map((button) => button.style.viewTransitionName),
+        ).toEqual(["sw-list", "sw-split", "sw-focus"]);
+    });
 });

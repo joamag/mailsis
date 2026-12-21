@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { endTransitions, fakeTransitions } from "../test/motion";
 import {
     MORPH_TIME,
     SPRING,
@@ -60,42 +61,6 @@ const screen = () => {
     return $;
 };
 
-/**
- * Stands in for the view transitions of the browser, keeping the ones
- * started, whose drawing and end the test runs.
- */
-type Started = {
-    draw: () => void;
-    end: () => Promise<void>;
-    skipTransition: ReturnType<typeof vi.fn>;
-};
-
-const all: Started[] = [];
-
-const transitions = () => {
-    const started: Started[] = [];
-    document.startViewTransition = ((draw: () => void) => {
-        let end: () => void = () => {};
-        const finished = new Promise<void>((resolve) => (end = resolve));
-        const transition = {
-            draw,
-            end: async () => {
-                end();
-                await finished;
-                await Promise.resolve();
-            },
-            skipTransition: vi.fn(),
-            ready: Promise.resolve(),
-            updateCallbackDone: Promise.resolve(),
-            finished,
-        };
-        started.push(transition);
-        all.push(transition);
-        return transition;
-    }) as unknown as typeof document.startViewTransition;
-    return started;
-};
-
 const names = () =>
     [
         ...document.querySelectorAll<HTMLElement>(
@@ -106,9 +71,7 @@ const names = () =>
         .join(",");
 
 afterEach(async () => {
-    skip();
-    for (const transition of all.splice(0)) await transition.end();
-    Reflect.deleteProperty(document, "startViewTransition");
+    await endTransitions();
     document.body.innerHTML = "";
 });
 
@@ -137,6 +100,40 @@ describe("hold", () => {
     });
 });
 
+describe("moving", () => {
+    it("tells whether a transition runs", async () => {
+        const started = fakeTransitions();
+
+        expect(moving()).toBe(false);
+        move(() => hold(() => {}), { move: "next" });
+        expect(moving()).toBe(true);
+
+        await started[0].end();
+        expect(moving()).toBe(false);
+    });
+});
+
+describe("skip", () => {
+    it("ends the transition that runs, drawing what it held at once", () => {
+        const started = fakeTransitions();
+        const drawn = vi.fn();
+
+        move(() => hold(drawn), { move: "next" });
+        skip();
+
+        expect(started[0].skipTransition).toHaveBeenCalledOnce();
+        expect(drawn).toHaveBeenCalledOnce();
+
+        started[0].draw();
+        expect(drawn).toHaveBeenCalledOnce();
+    });
+
+    it("does nothing while nothing moves", () => {
+        expect(() => skip()).not.toThrow();
+        expect(moving()).toBe(false);
+    });
+});
+
 describe("move", () => {
     it("draws at once in a browser without transitions", () => {
         const held: boolean[] = [];
@@ -157,7 +154,7 @@ describe("move", () => {
             () => vi.spyOn(document, "hidden", "get").mockReturnValue(true),
         ],
     ])("draws at once %s", (_, setUp) => {
-        const started = transitions();
+        const started = fakeTransitions();
         setUp();
         const held: boolean[] = [];
 
@@ -168,7 +165,7 @@ describe("move", () => {
     });
 
     it("changes the state at once, and draws it in its transition", async () => {
-        const started = transitions();
+        const started = fakeTransitions();
         const drawn: string[] = [];
 
         move(
@@ -192,7 +189,7 @@ describe("move", () => {
     });
 
     it("starts no transition when nothing is to be drawn", () => {
-        const started = transitions();
+        const started = fakeTransitions();
 
         move(() => {}, { move: "next" });
 
@@ -202,7 +199,7 @@ describe("move", () => {
 
     it("names the rows fully in view and the highlight, and the reading pane", async () => {
         const $ = screen();
-        const started = transitions();
+        const started = fakeTransitions();
 
         move(() => hold(() => {}), { move: "view" });
 
@@ -218,7 +215,7 @@ describe("move", () => {
 
     it("turns the row an email opens from into the email", () => {
         screen();
-        const started = transitions();
+        const started = fakeTransitions();
 
         move(() => hold(() => {}), { move: "open", from: "c" });
 
@@ -230,7 +227,7 @@ describe("move", () => {
 
     it("turns the email into the row it goes back to", () => {
         const $ = screen();
-        const started = transitions();
+        const started = fakeTransitions();
 
         move(() => hold(() => {}), { move: "open", to: "a" });
         place($("[data-row=c]"));
@@ -243,7 +240,7 @@ describe("move", () => {
         const $ = screen();
         place($("[data-motion=list]"));
         place($("[data-row=a]"));
-        transitions();
+        fakeTransitions();
 
         move(() => hold(() => {}), { move: "open", from: "a" });
 
@@ -251,7 +248,7 @@ describe("move", () => {
     });
 
     it("ends the transition that runs on another change, drawing in order", async () => {
-        const started = transitions();
+        const started = fakeTransitions();
         const drawn: string[] = [];
 
         move(() => hold(() => drawn.push("first")), { move: "next" });
@@ -295,8 +292,29 @@ describe("move", () => {
         expect(moving()).toBe(false);
     });
 
+    it("draws the change of a transition the browser refuses to start", () => {
+        screen();
+        document.startViewTransition = (() => {
+            throw new DOMException("Hidden", "InvalidStateError");
+        }) as unknown as typeof document.startViewTransition;
+        const drawn = vi.fn();
+
+        move(() => hold(drawn), {
+            move: "send",
+            fold: { from: box(200, 100), x: 0, y: 0 },
+        });
+
+        expect(drawn).toHaveBeenCalledOnce();
+        expect(moving()).toBe(false);
+        expect(document.documentElement.dataset.move).toBeUndefined();
+        expect(
+            document.documentElement.style.getPropertyValue("--fold-x"),
+        ).toBe("");
+        expect(names()).toBe(",,,,");
+    });
+
     it("folds what leaves toward a point, while it moves", async () => {
-        const started = transitions();
+        const started = fakeTransitions();
         const root = document.documentElement;
 
         move(() => hold(() => {}), {
@@ -315,7 +333,7 @@ describe("move", () => {
 
 describe("listen", () => {
     it("ends a transition on a press, passing its click to what is under it", () => {
-        const started = transitions();
+        const started = fakeTransitions();
         document.body.innerHTML = `<button>Archive</button>`;
         const button = document.querySelector("button")!;
         const pressed = vi.fn();
@@ -338,7 +356,7 @@ describe("listen", () => {
     });
 
     it("puts the cursor in the field under a press, and leaves the rest alone", () => {
-        const started = transitions();
+        const started = fakeTransitions();
         document.body.innerHTML = `<input>`;
         const field = document.querySelector("input")!;
         const under = vi.fn<(x: number, y: number) => Element | null>();

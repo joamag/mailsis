@@ -94,7 +94,8 @@ export type MailAction =
     | { type: "counts"; counts: UnreadCounts }
     | { type: "flags"; threads: string[]; change: FlagChange }
     | { type: "remove"; threads: string[]; keepOpen: boolean }
-    | { type: "restore"; state: MailState };
+    | { type: "restore"; state: MailState }
+    | { type: "draw"; state: MailState };
 
 /**
  * The thread of the conversation that shows: the open one, or in Split the chosen row.
@@ -266,5 +267,8 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
         }
         case "restore":
             return { ...action.state, counts: state.counts, fresh: [] };
+        case "draw":
+            // The screen catches up with the copy kept as the state changed
+            return action.state;
     }
 }

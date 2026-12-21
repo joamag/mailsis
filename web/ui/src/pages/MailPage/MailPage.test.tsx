@@ -540,6 +540,35 @@ describe("MailPage", () => {
         expect(screen.getByText("Fish for all.")).toBeInTheDocument();
     });
 
+    it("answers an email of the user's own to the people it went to", async () => {
+        server({
+            "GET /api/conversations/menu": () => [
+                200,
+                {
+                    thread: "menu",
+                    messages: [
+                        message({
+                            id: "menu-1",
+                            thread: "menu",
+                            from: { name: "Nora Vale", address: NORA.address },
+                            to: [
+                                {
+                                    name: "Tomás Reis",
+                                    address: "tomas@northpier.example",
+                                },
+                            ],
+                        }),
+                    ],
+                },
+            ],
+        });
+        await opened();
+
+        expect(
+            screen.getByRole("button", { name: /^Reply to Tomás Reis/ }),
+        ).toBeInTheDocument();
+    });
+
     it("opens the chosen conversation to answer it, in List", async () => {
         window.localStorage.setItem(VIEW_KEY, "list");
         server();

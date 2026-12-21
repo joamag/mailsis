@@ -108,11 +108,17 @@ const rowName = (thread: string) =>
         )
         .join("")}`;
 
+/**
+ * Names an element that moves on its own, until the move ends.
+ */
 function call(element: HTMLElement, name: string) {
     element.style.viewTransitionName = name;
     named.push(element);
 }
 
+/**
+ * Takes back the names of what moved.
+ */
 function unname() {
     for (const element of named) element.style.viewTransitionName = "";
     named = [];
@@ -184,11 +190,6 @@ export function move(change: () => void, { move, from, to, fold }: Options) {
         root.style.setProperty("--fold-x", `${x - box.left - box.width / 2}px`);
         root.style.setProperty("--fold-y", `${y - box.top - box.height / 2}px`);
     }
-    const transition = document.startViewTransition(() => {
-        flush();
-        name(to);
-    });
-    running = transition;
     const end = () => {
         running = null;
         delete root.dataset.move;
@@ -196,6 +197,18 @@ export function move(change: () => void, { move, from, to, fold }: Options) {
         root.style.removeProperty("--fold-y");
         unname();
     };
+    let transition: ViewTransition;
+    try {
+        transition = document.startViewTransition(() => {
+            flush();
+            name(to);
+        });
+    } catch {
+        // A browser that refuses to start it still draws the change
+        end();
+        return flush();
+    }
+    running = transition;
     transition.ready.catch(() => undefined);
     transition.updateCallbackDone.catch(() => undefined);
     transition.finished.then(end, end);

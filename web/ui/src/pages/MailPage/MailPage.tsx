@@ -21,6 +21,7 @@ import {
     nameOf,
     othersOf,
     peopleOf,
+    repliedOf,
     written,
 } from "../../state/draft";
 import type { Mode, WindowState } from "../../state/draft";
@@ -454,7 +455,7 @@ export function MailPage() {
                             <ReplyBox
                                 ref={box}
                                 me={me}
-                                who={nameOf(answered.from)}
+                                who={nameOf(repliedOf(answered, me.address)[0])}
                                 others={othersOf(answered, me.address).map(
                                     nameOf,
                                 )}

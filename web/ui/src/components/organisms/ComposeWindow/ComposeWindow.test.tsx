@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { emptyDraft } from "../../../state/draft";
 import type { Draft, WindowState } from "../../../state/draft";
@@ -224,5 +225,25 @@ describe("ComposeWindow", () => {
         fireEvent.drop(section(), { dataTransfer: { files: [file] } });
         expect(onAttach).toHaveBeenCalledWith([file]);
         expect(section()).not.toHaveClass(styles.dragging);
+    });
+
+    it("hands its window over, to move its edges", () => {
+        const ref = createRef<HTMLElement>();
+        render(
+            <ComposeWindow
+                ref={ref}
+                draft={emptyDraft()}
+                window="open"
+                invalid={false}
+                onChange={() => {}}
+                onWindow={() => {}}
+                onDiscard={() => {}}
+                onSend={() => {}}
+                onAttach={() => {}}
+                onDetach={() => {}}
+            />,
+        );
+
+        expect(ref.current).toBe(section());
     });
 });

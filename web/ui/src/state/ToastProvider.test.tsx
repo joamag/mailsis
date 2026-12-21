@@ -1,5 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { TOAST_TIME, ToastProvider, useToast } from "./ToastProvider";
 
@@ -10,7 +10,7 @@ const kept: { toasting?: ReturnType<typeof useToast> } = {};
  */
 function Probe() {
     const toasting = useToast();
-    useEffect(() => {
+    useLayoutEffect(() => {
         kept.toasting = toasting;
     });
     const { toast } = toasting;

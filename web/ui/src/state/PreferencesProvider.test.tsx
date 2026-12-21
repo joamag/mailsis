@@ -1,6 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
-import { useEffect } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { useLayoutEffect } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { endTransitions, fakeTransitions } from "../test/motion";
+import { move } from "./motion";
 import { SIDEBAR_KEY, VIEW_KEY } from "./preferences";
 import { PreferencesProvider, usePreferences } from "./PreferencesProvider";
 import { THEME_KEY } from "./theme";
@@ -12,7 +14,7 @@ const kept: { preferring?: ReturnType<typeof usePreferences> } = {};
  */
 function Probe() {
     const preferring = usePreferences();
-    useEffect(() => {
+    useLayoutEffect(() => {
         kept.preferring = preferring;
     });
     return (
@@ -26,6 +28,8 @@ const renderProvider = () =>
             <Probe />
         </PreferencesProvider>,
     );
+
+afterEach(endTransitions);
 
 describe("PreferencesProvider", () => {
     it("holds the preferences kept from the last visit", () => {
@@ -44,6 +48,19 @@ describe("PreferencesProvider", () => {
 
         expect(screen.getByRole("status")).toHaveTextContent("focus");
         expect(window.localStorage.getItem(VIEW_KEY)).toBe("focus");
+    });
+
+    it("draws a change made in a move as the transition draws it", () => {
+        const started = fakeTransitions();
+        renderProvider();
+
+        act(() =>
+            move(() => kept.preferring!.setView("focus"), { move: "view" }),
+        );
+        expect(screen.getByRole("status")).toHaveTextContent("split");
+
+        act(() => started[0].draw());
+        expect(screen.getByRole("status")).toHaveTextContent("focus");
     });
 
     it("shows and hides the sidebar and keeps it", () => {

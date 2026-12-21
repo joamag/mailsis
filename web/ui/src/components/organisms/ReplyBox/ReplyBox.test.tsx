@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { emptyDraft } from "../../../state/draft";
 import type { Draft } from "../../../state/draft";
@@ -225,5 +226,26 @@ describe("ReplyBox", () => {
         );
 
         expect(body.style.height).toBe("122px");
+    });
+
+    it("hands its open box over, which the compose window grows out of", () => {
+        const ref = createRef<HTMLElement>();
+        render(
+            <ReplyBox
+                ref={ref}
+                me={ME}
+                who="Tomás Reis"
+                others={[]}
+                draft={reply()}
+                invalid={false}
+                onReply={() => {}}
+                onChange={() => {}}
+                onSend={() => {}}
+                onPop={() => {}}
+                onDiscard={() => {}}
+            />,
+        );
+
+        expect(ref.current).toBe(screen.getByRole("region", { name: "Reply" }));
     });
 });

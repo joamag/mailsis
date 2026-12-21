@@ -5,14 +5,15 @@ import {
     screen,
     waitFor,
 } from "@testing-library/react";
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConversationView } from "../api/types";
 import { messages } from "../strings/messages";
 import { NORA, fakeApi } from "../test/api";
 import type { Routes } from "../test/api";
 import { conversation, message, page } from "../test/mail";
+import { endTransitions, fakeTransitions } from "../test/motion";
 import { emptyDraft } from "./draft";
 import {
     DraftProvider,
@@ -22,6 +23,7 @@ import {
     whomOf,
 } from "./DraftProvider";
 import { MailProvider, useMail } from "./MailProvider";
+import { move } from "./motion";
 import { PreferencesProvider } from "./PreferencesProvider";
 import { SessionProvider, useSession } from "./SessionProvider";
 import { ToastProvider, useToast } from "./ToastProvider";
@@ -40,7 +42,7 @@ function Probe() {
     const drafting = useDraft();
     const mail = useMail();
     const toasting = useToast();
-    useEffect(() => {
+    useLayoutEffect(() => {
         kept.drafting = drafting;
         kept.mail = mail;
         kept.toast = toasting;
@@ -192,6 +194,8 @@ describe("whomOf", () => {
     });
 });
 
+afterEach(endTransitions);
+
 describe("DraftProvider", () => {
     it("brings back the draft kept on the server, minimised, as the app opens", async () => {
         server({
@@ -331,6 +335,18 @@ describe("DraftProvider", () => {
         act(() => kept.drafting!.fold(true));
         act(() => kept.drafting!.compose());
         expect(text("draft")).toMatch(/^inline reply/);
+    });
+
+    it("draws a change made in a move as the transition draws it", async () => {
+        server();
+        await ready();
+        const started = fakeTransitions();
+
+        act(() => move(() => kept.drafting!.compose(), { move: "comp" }));
+        expect(text("draft")).toBe("none");
+
+        act(() => started[0].draw());
+        expect(text("draft")).toBe("docked new [] []");
     });
 
     it("tells to send or discard the draft with text before starting another", async () => {

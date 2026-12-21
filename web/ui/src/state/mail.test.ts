@@ -490,4 +490,13 @@ describe("mailReducer", () => {
         expect(state.selected).toBe("b");
         expect(state.counts).toBe(counts);
     });
+
+    it("draws the copy of the state as it is, with what is new and its counts", () => {
+        const copy = filled({
+            fresh: ["a"],
+            counts: { folders: { inbox: 4 }, kinds: {} },
+        });
+
+        expect(mailReducer(filled(), { type: "draw", state: copy })).toBe(copy);
+    });
 });

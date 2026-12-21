@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 /**
  * What each key does, by the key as the browser names it.
@@ -22,7 +22,9 @@ export const typing = (target: EventTarget | null) =>
 export function useKeys(keys: Keys) {
     const latest = useRef(keys);
 
-    useEffect(() => {
+    // The keys of a drawing are known as it is drawn, as a key can come
+    // before its effects run
+    useLayoutEffect(() => {
         latest.current = keys;
     });
 

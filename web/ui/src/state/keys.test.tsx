@@ -1,4 +1,5 @@
 import { fireEvent, render } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { typing, useKeys } from "./keys";
 import type { Keys } from "./keys";
@@ -12,6 +13,17 @@ function Listening({ keys }: { keys: Keys }) {
             <div tabIndex={0}>Plain</div>
         </>
     );
+}
+
+/**
+ * Presses J as it is drawn, as a key that comes between a drawing and its
+ * effects, as the user can.
+ */
+function Pressing({ at }: { at: number }) {
+    useLayoutEffect(() => {
+        if (at > 1) fireEvent.keyDown(document.body, { key: "j" });
+    }, [at]);
+    return null;
 }
 
 describe("typing", () => {
@@ -110,6 +122,27 @@ describe("useKeys", () => {
 
         rerender(<Listening keys={{ j: second }} />);
         fireEvent.keyDown(document.body, { key: "j" });
+
+        expect(first).not.toHaveBeenCalled();
+        expect(second).toHaveBeenCalledTimes(1);
+    });
+
+    it("does what the keys stand for at once, before the effects of their drawing run", () => {
+        const first = vi.fn();
+        const second = vi.fn();
+        const { rerender } = render(
+            <>
+                <Listening keys={{ j: first }} />
+                <Pressing at={1} />
+            </>,
+        );
+
+        rerender(
+            <>
+                <Listening keys={{ j: second }} />
+                <Pressing at={2} />
+            </>,
+        );
 
         expect(first).not.toHaveBeenCalled();
         expect(second).toHaveBeenCalledTimes(1);

@@ -1,5 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import { describe, expect, it } from "vitest";
 import { NORA, fakeApi } from "../test/api";
 import { SessionProvider, useSession } from "./SessionProvider";
@@ -12,7 +12,7 @@ const kept: { session?: ReturnType<typeof useSession> } = {};
  */
 function Probe() {
     const session = useSession();
-    useEffect(() => {
+    useLayoutEffect(() => {
         kept.session = session;
     });
     return (

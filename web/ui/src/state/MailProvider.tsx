@@ -105,7 +105,7 @@ export function MailProvider({ children }: Props) {
         latest.current = mailReducer(latest.current, action);
         // Inside a move, the screen draws it in its transition
         const held = hold(() =>
-            dispatch({ type: "restore", state: latest.current }),
+            dispatch({ type: "draw", state: latest.current }),
         );
         if (!held) dispatch(action);
     }, []);
@@ -169,11 +169,14 @@ export function MailProvider({ children }: Props) {
             }).then(
                 (page) => {
                     // New mail slides in, and the rest is drawn at once
-                    const action: MailAction = { type: "refresh", key, page };
-                    if (!mailReducer(latest.current, action).fresh.length) {
-                        return send(action);
-                    }
-                    transition(() => send(action), { move: "arrive" });
+                    const next = mailReducer(latest.current, {
+                        type: "refresh",
+                        key,
+                        page,
+                    });
+                    const change = () => send({ type: "draw", state: next });
+                    if (!next.fresh.length) return change();
+                    transition(change, { move: "arrive" });
                 },
                 (failure) => refused(failure),
             );

@@ -184,13 +184,25 @@ export const answeredOf = (conversation: ConversationView, me: string) =>
     conversation.messages[conversation.messages.length - 1];
 
 /**
- * The people an answer to all goes to besides the sender, in Cc.
+ * The people a reply goes to: the sender, or, for an email of the user's
+ * own, the people it went to.
  */
-export const othersOf = (message: MessageView, me: string) =>
-    [...message.to, ...message.cc].filter(
-        (person) =>
-            person.address !== me && person.address !== message.from.address,
+export const repliedOf = (message: MessageView, me: string) =>
+    message.from.address === me && message.to.length
+        ? message.to
+        : [message.from];
+
+/**
+ * The people an answer to all goes to besides those a reply goes to, in Cc.
+ */
+export function othersOf(message: MessageView, me: string) {
+    const replied = new Set(
+        repliedOf(message, me).map((person) => person.address),
     );
+    return [...message.to, ...message.cc].filter(
+        (person) => person.address !== me && !replied.has(person.address),
+    );
+}
 
 /**
  * The people of the rows of the list, whom the address fields suggest: who
@@ -235,7 +247,9 @@ export function replyDraft(
             ? same && previous?.mode === "forward"
                 ? previous.to
                 : ""
-            : written(message.from.name, message.from.address),
+            : repliedOf(message, me)
+                  .map((person) => written(person.name, person.address))
+                  .join(", "),
         cc:
             chosen === "all"
                 ? others
@@ -246,7 +260,7 @@ export function replyDraft(
         body: same ? (previous?.body ?? "") : "",
         mode: chosen,
         thread: conversation.thread,
-        who: nameOf(message.from),
+        who: nameOf(repliedOf(message, me)[0]),
         replyTo: forward ? undefined : message.id,
         forward: forward ? message.id : undefined,
         quote: forward
