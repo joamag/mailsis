@@ -1,7 +1,9 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Conversation } from "../../../api/types";
+import { toneOf } from "../../../state/delivery";
 import { messages } from "../../../strings/messages";
+import { Chip } from "../../atoms/Chip/Chip";
 import { MessageRow } from "../../molecules/MessageRow/MessageRow";
 import type { RowLayout } from "../../molecules/MessageRow/MessageRow";
 import styles from "./MessageList.module.css";
@@ -116,6 +118,17 @@ const ListRow = memo(function ListRow({
                 chosen={chosen}
                 star={star}
                 fresh={fresh}
+                badge={
+                    conversation.delivery &&
+                    conversation.delivery !== "delivered" && (
+                        <Chip
+                            label={
+                                messages.delivery.states[conversation.delivery]
+                            }
+                            tone={toneOf(conversation.delivery)}
+                        />
+                    )
+                }
                 label={messages.mail.row(subject, who, conversation.unread)}
                 labels={{
                     star: words.star,

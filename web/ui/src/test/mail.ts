@@ -77,6 +77,8 @@ export function message(overrides: Partial<MessageView> = {}): MessageView {
         checks: { spf: "pass", dkim: "pass", dmarc: "pass" },
         received: { protocol: "SMTP", port: 2525, encrypted: true },
         route: { rule: 'domain = "example.com"', handler: "file_storage" },
+        signed: null,
+        deliveries: [],
         ...overrides,
     };
 }

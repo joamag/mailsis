@@ -82,3 +82,55 @@ export const Failed: Story = {
         },
     },
 };
+
+/**
+ * An email the user sent, waiting to be delivered again.
+ */
+export const Retrying: Story = {
+    args: {
+        conversation: {
+            thread: "tickets",
+            messages: [
+                message({
+                    id: "tickets",
+                    from: NORA,
+                    to: [
+                        {
+                            name: "Tomás Reis",
+                            address: "tomas@northpier.example",
+                        },
+                    ],
+                    subject: "Tickets for Saturday",
+                    text: "Hi!\n\nI got the tickets for Saturday.\n\nNora",
+                    signed: "example.com",
+                    deliveries: [
+                        {
+                            recipient: "tomas@northpier.example",
+                            state: "retrying",
+                            reason: "The other server is busy",
+                            next_try: NOW + 15 * 60 * 1000,
+                            give_up: NOW + 3 * 24 * 60 * 60 * 1000,
+                            host: "",
+                            encrypted: false,
+                        },
+                    ],
+                }),
+            ],
+        },
+    },
+};
+
+/**
+ * A reply just sent, shown before the server has it.
+ */
+export const Pending: Story = {
+    args: {
+        pending: [
+            {
+                id: "pending-1",
+                body: "Everyone eats fish, so go ahead.\n\nNora",
+                date: NOW,
+            },
+        ],
+    },
+};

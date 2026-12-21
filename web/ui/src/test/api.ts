@@ -19,7 +19,8 @@ export function fakeApi(routes: Routes) {
     const fetch = vi.fn(async (input: string, init: RequestInit = {}) => {
         const url = new URL(input, "http://localhost");
         const method = init.method ?? "GET";
-        const body = init.body ? JSON.parse(init.body as string) : undefined;
+        const body =
+            typeof init.body === "string" ? JSON.parse(init.body) : init.body;
         requests.push({ method, path: url.pathname + url.search, body });
         const route = routes[`${method} ${url.pathname}`];
         const [status, answer] = route

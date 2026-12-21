@@ -1,13 +1,33 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { ConversationView } from "../../../api/types";
+import type { ConversationView, DeliveryView } from "../../../api/types";
 import { NOW, message } from "../../../test/mail";
 import { Conversation, checkedOf, verdictOf } from "./Conversation";
 
 const ME = { address: "nora@example.com", name: "Nora Vale" };
 
 const NORA = { name: "Nora Vale", address: "nora@example.com" };
+
+/**
+ * A delivery of the user's email to Tomás, delivered unless told otherwise.
+ */
+const delivery = (fields: Partial<DeliveryView> = {}): DeliveryView => ({
+    recipient: "tomas@northpier.example",
+    state: "delivered",
+    reason: "",
+    next_try: 0,
+    give_up: 0,
+    host: "mx.northpier.example",
+    encrypted: true,
+    ...fields,
+});
+
+/**
+ * An email the user sent, delivered as told.
+ */
+const sent = (...deliveries: DeliveryView[]) =>
+    message({ id: "sent", from: NORA, deliveries });
 
 const view = (...messages: ConversationView["messages"]): ConversationView => ({
     thread: "menu",
@@ -314,5 +334,143 @@ describe("Conversation", () => {
         renderConversation({ after: <p>Reply box</p> });
 
         expect(screen.getByText("Reply box")).toBeInTheDocument();
+    });
+
+    it.each([
+        ["sending", "Sending"],
+        ["delivered", "Delivered"],
+    ] as const)(
+        "says where an email the user sent stands: %s",
+        (state, label) => {
+            const { onInfo } = renderConversation({
+                conversation: view(message(), sent(delivery({ state }))),
+            });
+
+            fireEvent.click(screen.getByRole("button", { name: label }));
+
+            expect(onInfo).toHaveBeenCalledOnce();
+            expect(
+                screen.queryByRole("button", { name: "Verified sender" }),
+            ).toBeNull();
+            expect(screen.queryByRole("note")).toBeNull();
+        },
+    );
+
+    it("tells why an email the user sent is tried again, and when", () => {
+        renderConversation({
+            conversation: view(
+                sent(
+                    delivery({ recipient: "a@b" }),
+                    delivery({
+                        state: "retrying",
+                        reason: "The other server is busy",
+                        next_try: NOW + 60 * 60 * 1000,
+                        give_up: new Date(2026, 11, 23).getTime(),
+                    }),
+                ),
+            ),
+        });
+
+        expect(
+            screen.getByRole("button", { name: "Trying again" }),
+        ).toBeInTheDocument();
+        expect(
+            screen.getByText(
+                "The other server is busy. Next try in 1 hour, until 23 December.",
+            ),
+        ).toBeInTheDocument();
+    });
+
+    it("tells why an email the user sent wasn't delivered, to edit and send it again", () => {
+        const onEditAgain = vi.fn();
+        renderConversation({
+            conversation: view(
+                sent(delivery({ state: "failed", reason: "No such user" })),
+            ),
+            onEditAgain,
+        });
+
+        expect(
+            screen.getByRole("button", { name: "Not delivered" }),
+        ).toBeInTheDocument();
+        expect(screen.getByText("No such user")).toBeInTheDocument();
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Edit and send again" }),
+        );
+
+        expect(onEditAgain).toHaveBeenCalledWith(
+            expect.objectContaining({ id: "sent" }),
+        );
+    });
+
+    it("tells why an email wasn't delivered without a way to send it again", () => {
+        renderConversation({
+            conversation: view(
+                sent(delivery({ state: "failed", reason: "No such user" })),
+            ),
+        });
+
+        expect(screen.getByText("No such user")).toBeInTheDocument();
+        expect(
+            screen.queryByRole("button", { name: "Edit and send again" }),
+        ).toBeNull();
+    });
+
+    it("shows how an email the user sent was handled, and its raw message", () => {
+        const { onRaw } = renderConversation({
+            conversation: view(message(), sent(delivery())),
+            info: true,
+        });
+
+        expect(screen.getByText("How it was sent")).toBeInTheDocument();
+        expect(screen.queryByText("How it got here")).toBeNull();
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "View raw message" }),
+        );
+
+        expect(onRaw).toHaveBeenCalledWith(
+            expect.objectContaining({ id: "sent" }),
+        );
+    });
+
+    it("tells of the sender when the user's own email has no deliveries", () => {
+        renderConversation({
+            conversation: view(message(), message({ id: "own", from: NORA })),
+        });
+
+        expect(
+            screen.getByRole("button", { name: "Verified sender" }),
+        ).toBeInTheDocument();
+    });
+
+    it("shows a reply just sent at once, until the conversation has it", () => {
+        const pending = [
+            { id: "pending-1", body: "Fish for all.\n\nSee you!", date: NOW },
+        ];
+        const { rerender } = renderConversation({ pending });
+
+        expect(screen.getByText("Just now")).toBeInTheDocument();
+        expect(screen.getByText("Fish for all.")).toBeInTheDocument();
+        expect(screen.getByText("See you!")).toBeInTheDocument();
+
+        rerender(
+            <Conversation
+                conversation={view(
+                    message(),
+                    message({ id: "pending-1", from: NORA }),
+                )}
+                me={ME}
+                now={NOW}
+                info={false}
+                onInfo={() => {}}
+                onRaw={() => {}}
+                onPreview={() => {}}
+                pending={pending}
+            />,
+        );
+
+        expect(screen.queryByText("Just now")).toBeNull();
     });
 });

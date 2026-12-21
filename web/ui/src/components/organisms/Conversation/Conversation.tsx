@@ -3,21 +3,35 @@ import type { ReactNode } from "react";
 import { fileUrl, htmlUrl } from "../../../api/client";
 import type {
     ConversationView,
+    DeliveryState,
     FileView,
     MessageView,
 } from "../../../api/types";
+import { summaryOf } from "../../../state/delivery";
 import { messages } from "../../../strings/messages";
 import { Avatar } from "../../atoms/Avatar/Avatar";
+import type { IconName } from "../../atoms/Icon/Icon";
 import { TextButton } from "../../atoms/TextButton/TextButton";
 import { FileChip } from "../../molecules/FileChip/FileChip";
 import { Notice } from "../../molecules/Notice/Notice";
 import { DeliveryDetails } from "../DeliveryDetails/DeliveryDetails";
+import { SentDetails } from "../SentDetails/SentDetails";
 import styles from "./Conversation.module.css";
 
 /**
  * Types of files that open in a new tab, rather than downloading.
  */
 const OPENS = ["application/pdf"];
+
+/**
+ * The icon of where a sent email stands.
+ */
+const STATE_ICONS: Record<DeliveryState, IconName> = {
+    sending: "send",
+    delivered: "read",
+    retrying: "later",
+    failed: "close",
+};
 
 type Props = {
     conversation: ConversationView;
@@ -34,6 +48,14 @@ type Props = {
      * What comes under the last message, such as the box to reply.
      */
     after?: ReactNode;
+    /**
+     * Replies just sent, shown at once, before the server has them.
+     */
+    pending?: { id: string; body: string; date: number }[];
+    /**
+     * Starts a new draft from an email that wasn't delivered.
+     */
+    onEditAgain?: (message: MessageView) => void;
 };
 
 /**
@@ -133,16 +155,72 @@ export function Conversation({
     onRaw,
     onPreview,
     after,
+    pending = [],
+    onEditAgain,
 }: Props) {
     const subject =
         conversation.messages.at(-1)?.subject || messages.mail.noSubject;
     const checked = checkedOf(conversation, me.address);
     const verdict = verdictOf(checked);
 
+    // An email the user sent says where it stands, instead of who sent it
+    const newest = conversation.messages.at(-1);
+    const sent =
+        newest?.from.address === me.address && newest.deliveries.length > 0
+            ? newest
+            : undefined;
+    const state = sent ? summaryOf(sent.deliveries) : undefined;
+    const waiting = sent?.deliveries.find(
+        (delivery) => delivery.state === state,
+    );
+    const shown = pending.filter(
+        (each) =>
+            !conversation.messages.some((message) => message.id === each.id),
+    );
+
     return (
         <div className={styles.conversation}>
             <h2 className={styles.subject}>{subject}</h2>
-            {checked && (
+            {sent && state && (
+                <span
+                    className={`${styles.verdict} ${state === "failed" ? styles.failed : ""}`}
+                >
+                    <TextButton
+                        icon={STATE_ICONS[state]}
+                        label={messages.delivery.states[state]}
+                        pressed={info}
+                        onClick={onInfo}
+                    />
+                </span>
+            )}
+            {sent && waiting && state === "retrying" && (
+                <Notice
+                    tone="wait"
+                    text={`${waiting.reason}. ${messages.delivery.nextTry(waiting.next_try, waiting.give_up, now)}`}
+                />
+            )}
+            {sent && waiting && state === "failed" && (
+                <Notice
+                    text={waiting.reason}
+                    action={
+                        onEditAgain && (
+                            <TextButton
+                                label={messages.delivery.editAgain}
+                                onClick={() => onEditAgain(sent)}
+                            />
+                        )
+                    }
+                />
+            )}
+            {info && sent && (
+                <SentDetails
+                    message={sent}
+                    me={me.address}
+                    now={now}
+                    onRaw={() => onRaw(sent)}
+                />
+            )}
+            {!sent && checked && (
                 <span
                     className={`${styles.verdict} ${verdict === "failed" ? styles.failed : ""}`}
                 >
@@ -164,10 +242,10 @@ export function Conversation({
                     />
                 </span>
             )}
-            {verdict === "failed" && (
+            {!sent && verdict === "failed" && (
                 <Notice text={messages.mail.failedChecks} />
             )}
-            {info && checked && (
+            {info && !sent && checked && (
                 <DeliveryDetails
                     message={checked}
                     onRaw={() => onRaw(checked)}
@@ -253,6 +331,25 @@ export function Conversation({
                     </section>
                 );
             })}
+            {shown.map((each) => (
+                <section key={each.id} className={styles.message}>
+                    <span className={styles.avatar}>
+                        <Avatar name={me.name} address={me.address} own />
+                    </span>
+                    <div className={styles.body}>
+                        <header>
+                            <b>{messages.mail.you}</b>
+                            <time>{messages.mail.justNow}</time>
+                        </header>
+                        {each.body
+                            .trim()
+                            .split(/\n\s*\n/)
+                            .map((paragraph, index) => (
+                                <p key={index}>{paragraph}</p>
+                            ))}
+                    </div>
+                </section>
+            ))}
             {after}
         </div>
     );

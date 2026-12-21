@@ -330,4 +330,24 @@ describe("MessageList", () => {
         unmount();
         expect(disconnect).toHaveBeenCalledTimes(1);
     });
+
+    it.each([
+        ["sending", "Sending"],
+        ["retrying", "Trying again"],
+        ["failed", "Not delivered"],
+    ] as const)(
+        "says where a sent email stands while it isn't delivered: %s",
+        (delivery, label) => {
+            list({
+                rows: [
+                    conversation("a", { delivery }),
+                    conversation("b", { delivery: "delivered" }),
+                    conversation("c", { delivery: null }),
+                ],
+            });
+
+            expect(screen.getAllByText(label)).toHaveLength(1);
+            expect(screen.queryByText("Delivered")).toBeNull();
+        },
+    );
 });

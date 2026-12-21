@@ -1,0 +1,214 @@
+.box {
+    display: flex;
+    gap: 14px;
+    padding: 20px 0 8px;
+    border-top: 1px solid var(--line);
+}
+
+.folded {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+}
+
+/* Folded, it is a field like the search field, with its key. */
+.field {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    height: 44px;
+    margin-right: 6px;
+    padding: 0 12px;
+    border: 2px solid transparent;
+    border-radius: var(--radius-field);
+    background: var(--hover);
+    color: var(--text-quiet);
+    font-size: 16px;
+    transition: border-color var(--quick) var(--ease);
+}
+
+.field:hover {
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.field span {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Open, the field grows into an editor, with the edge of a field in use. */
+.editor {
+    flex: 1;
+    min-width: 0;
+    border: 2px solid var(--accent);
+    border-radius: var(--radius-field);
+    background: var(--bg);
+    transform-origin: top;
+    animation: grow 0.22s var(--ease);
+}
+
+.editor header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 8px 8px 2px;
+}
+
+.modes {
+    display: flex;
+    flex: none;
+    padding: 3px;
+    border-radius: 13px;
+    background: var(--hover);
+}
+
+.modes button {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 12px;
+    border-radius: var(--radius-button);
+    color: var(--text-quiet);
+    font-weight: 500;
+    transition: color var(--quick) var(--ease);
+}
+
+.modes svg {
+    width: 16px;
+    height: 16px;
+}
+
+.modes button:hover,
+.modes [aria-pressed="true"] {
+    color: var(--text);
+}
+
+.modes [aria-pressed="true"] {
+    background: var(--thumb);
+    box-shadow: 0 1px 4px #2c151030;
+}
+
+.who {
+    color: var(--text-quiet);
+    font-size: 14.5px;
+}
+
+.to {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 10px;
+    min-width: 200px;
+    color: var(--text-quiet);
+}
+
+.to input {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: none;
+    color: var(--text);
+    font-size: 16px;
+}
+
+.to input:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.invalid {
+    animation: shake 0.3s;
+}
+
+.invalid span {
+    color: var(--bad);
+}
+
+.invalid input {
+    border-color: var(--bad);
+}
+
+.body {
+    display: block;
+    width: 100%;
+    min-height: 116px;
+    padding: 12px 14px 6px;
+    border: 0;
+    background: none;
+    color: var(--text);
+    font-size: 16px;
+    line-height: 1.6;
+    resize: none;
+}
+
+.body:focus {
+    outline: none;
+}
+
+.quote {
+    margin: 0 14px 10px;
+    padding: 12px 16px;
+    border-radius: var(--radius-field);
+    background: var(--panel);
+    color: var(--text-quiet);
+    font-size: 14.5px;
+}
+
+.quote p {
+    white-space: pre-line;
+}
+
+.editor footer {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 6px 8px 10px 12px;
+}
+
+.editor footer small {
+    color: var(--text-quiet);
+}
+
+.space {
+    flex: 1;
+}
+
+@keyframes grow {
+    from {
+        opacity: 0.4;
+        transform: translateY(-6px) scaleY(0.96);
+    }
+}
+
+@keyframes shake {
+    25% {
+        transform: translateX(-7px);
+    }
+    60% {
+        transform: translateX(6px);
+    }
+    85% {
+        transform: translateX(-3px);
+    }
+}
+
+@media (max-width: 820px) {
+    .box {
+        gap: 10px;
+    }
+
+    .folded > button:not(.field) span,
+    .editor footer small,
+    .field kbd {
+        display: none;
+    }
+}

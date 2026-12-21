@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, fileUrl } from "../../api/client";
 import type { FileView, MessageView } from "../../api/types";
 import { EmptyState } from "../../components/organisms/EmptyState/EmptyState";
+import { ComposeWindow } from "../../components/organisms/ComposeWindow/ComposeWindow";
 import { Conversation } from "../../components/organisms/Conversation/Conversation";
 import { Header } from "../../components/organisms/Header/Header";
 import { MessageList } from "../../components/organisms/MessageList/MessageList";
@@ -9,9 +10,19 @@ import type { RowAction } from "../../components/organisms/MessageList/MessageLi
 import { MessageToolbar } from "../../components/organisms/MessageToolbar/MessageToolbar";
 import { PicturePreview } from "../../components/organisms/PicturePreview/PicturePreview";
 import { RawMessage } from "../../components/organisms/RawMessage/RawMessage";
+import { ReplyBox } from "../../components/organisms/ReplyBox/ReplyBox";
 import { Sidebar } from "../../components/organisms/Sidebar/Sidebar";
 import { Toast } from "../../components/organisms/Toast/Toast";
 import { MailTemplate } from "../../components/templates/MailTemplate/MailTemplate";
+import {
+    answeredOf,
+    nameOf,
+    othersOf,
+    peopleOf,
+    written,
+} from "../../state/draft";
+import type { Mode } from "../../state/draft";
+import { useDraft } from "../../state/DraftProvider";
 import { useKeys } from "../../state/keys";
 import { useMail } from "../../state/MailProvider";
 import { useNarrow } from "../../state/narrow";
@@ -47,6 +58,8 @@ export function MailPage() {
     const preferences = usePreferences();
     const narrow = useNarrow();
     const mail = useMail();
+    const drafting = useDraft();
+    const wanted = useRef<Mode>(undefined);
     const { toast, dismiss } = useToast();
     const now = useNow();
     const [query, setQuery] = useState(mail.state.place.query);
@@ -67,6 +80,33 @@ export function MailPage() {
     const current = mail.current;
     const index = rows.findIndex((row) => row?.thread === current);
     const row = index >= 0 ? rows[index] : undefined;
+
+    const { draft, window: shape, invalid } = drafting.state;
+
+    // A reply asked for before its email was open is written once it is
+    useEffect(() => {
+        if (wanted.current && mail.conversation) {
+            drafting.reply(wanted.current, mail.conversation);
+            wanted.current = undefined;
+        }
+    }, [mail.conversation, drafting]);
+
+    // The email a reply answers, of the conversation that shows
+    const answered =
+        mail.conversation && answeredOf(mail.conversation, me.address);
+
+    /**
+     * Answers the conversation that shows, opening the chosen one first.
+     */
+    const respond = (mode: Mode) => {
+        if (mail.conversation) return drafting.reply(mode, mail.conversation);
+        if (!selected) return;
+        wanted.current = mode;
+        mail.open(selected);
+    };
+
+    // The people of the mailbox, whom the address fields suggest
+    const people = peopleOf(rows, me.address);
 
     useTitle(place.query ? place.query : messages.mail.folders[place.folder]);
     useEffect(() => () => window.clearTimeout(rest.current), []);
@@ -128,14 +168,44 @@ export function MailPage() {
         "2": () => preferences.setView("split"),
         "3": () => preferences.setView("focus"),
         "/": () => search.current?.focus(),
-        Escape: () => {
+        c: () => drafting.compose(),
+        r: () => respond("reply"),
+        a: () => respond("all"),
+        f: () => respond("forward"),
+        Escape: (event) => {
+            const target =
+                event.target instanceof HTMLElement ? event.target : null;
             if (raw) return setRaw(undefined);
             if (preview) return setPreview(undefined);
+            // The reply being written folds, keeping its text
+            if (
+                draft?.inline &&
+                !draft.folded &&
+                target?.closest("[data-reply]")
+            ) {
+                drafting.fold(true);
+                return;
+            }
+            // The maximised window goes back to the corner
+            if (draft && !draft.inline && shape === "big")
+                return drafting.setWindow("open");
+            // The draft being typed is minimised, never discarded
+            if (
+                draft &&
+                !draft.inline &&
+                shape === "open" &&
+                target?.closest("[data-compose]")
+            ) {
+                return drafting.setWindow("small");
+            }
             if (open && view !== "split") return mail.open(null);
             if (place.query) {
                 setQuery("");
                 mail.go({ folder: place.folder, query: "" });
+                return;
             }
+            if (draft && !draft.inline && shape === "open")
+                drafting.setWindow("small");
         },
     });
 
@@ -179,7 +249,7 @@ export function MailPage() {
                     searching={!!place.query}
                     counts={counts}
                     dark={shownTheme() === "dark"}
-                    onCompose={() => undefined}
+                    onCompose={() => drafting.compose()}
                     onFolder={(folder) => {
                         setQuery("");
                         mail.go({ folder, query: "" });
@@ -234,13 +304,13 @@ export function MailPage() {
                         onTrash={() => mail.trash()}
                         onPrevious={() => mail.step(-1)}
                         onNext={() => mail.step(1)}
-                        onReply={() => undefined}
+                        onReply={() => respond("reply")}
                     />
                 )
             }
             mailKey={current}
             mail={
-                mail.conversation ? (
+                mail.conversation && answered ? (
                     <Conversation
                         conversation={mail.conversation}
                         me={me}
@@ -250,6 +320,48 @@ export function MailPage() {
                         onRaw={showRaw}
                         onPreview={(message, file) =>
                             setPreview({ message, file })
+                        }
+                        pending={drafting.pending.filter(
+                            (each) => each.thread === current,
+                        )}
+                        onEditAgain={(message) =>
+                            drafting.compose({
+                                to: message.to
+                                    .map((person) =>
+                                        written(person.name, person.address),
+                                    )
+                                    .join(", "),
+                                cc: message.cc
+                                    .map((person) =>
+                                        written(person.name, person.address),
+                                    )
+                                    .join(", "),
+                                copies: message.cc.length > 0,
+                                subject: message.subject,
+                                body: message.text,
+                            })
+                        }
+                        after={
+                            <ReplyBox
+                                me={me}
+                                who={nameOf(answered.from)}
+                                others={othersOf(answered, me.address).map(
+                                    nameOf,
+                                )}
+                                draft={
+                                    draft?.inline &&
+                                    draft.thread === mail.conversation.thread
+                                        ? draft
+                                        : undefined
+                                }
+                                invalid={invalid}
+                                people="people"
+                                onReply={respond}
+                                onChange={drafting.change}
+                                onSend={drafting.send}
+                                onPop={drafting.pop}
+                                onDiscard={drafting.discard}
+                            />
                         }
                     />
                 ) : current ? null : (
@@ -274,6 +386,28 @@ export function MailPage() {
             }
             overlays={
                 <>
+                    <datalist id="people">
+                        {people.map((person) => (
+                            <option
+                                key={person.address}
+                                value={written(person.name, person.address)}
+                            />
+                        ))}
+                    </datalist>
+                    {draft && !draft.inline && (
+                        <ComposeWindow
+                            draft={draft}
+                            window={shape}
+                            invalid={invalid}
+                            people="people"
+                            onChange={drafting.change}
+                            onWindow={drafting.setWindow}
+                            onDiscard={drafting.discard}
+                            onSend={drafting.send}
+                            onAttach={drafting.attach}
+                            onDetach={drafting.detach}
+                        />
+                    )}
                     {raw && (
                         <RawMessage
                             subject={

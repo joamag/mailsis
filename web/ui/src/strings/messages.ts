@@ -147,6 +147,7 @@ export const messages = {
                 : `${day} ${date.getFullYear()}, ${clockOf(time)}`;
         },
         noSubject: "(no subject)",
+        justNow: "Just now",
         row: (subject: string, from: string, unread: boolean) =>
             `Open ${subject}, from ${from}${unread ? ", unread" : ""}`,
         toolbar: {
@@ -233,5 +234,89 @@ export const messages = {
         changeFailed: "The change couldn't be saved. Try again.",
         undoFailed: "That couldn't be undone. Try again.",
         unreachable: "Mailsis can't be reached. Check your connection.",
+    },
+    compose: {
+        newMessage: "New message",
+        label: "New message",
+        to: "To",
+        cc: "Cc",
+        bcc: "Bcc",
+        copies: "Cc and Bcc",
+        subject: "Subject",
+        body: "Message",
+        placeholder: "Write something nice",
+        invalid: "Add an address, such as name@example.com",
+        send: "Send",
+        hint: "Ctrl or Cmd and Enter",
+        minimise: "Minimise",
+        open: "Open",
+        maximise: "Make bigger",
+        restore: "Make smaller",
+        discard: "Discard",
+        attach: "Attach files",
+        remove: (name: string) => `Remove ${name}`,
+        held: "Send or discard your draft first",
+        discarded: "Draft discarded",
+        whom: (first: string, more: number) =>
+            more > 0 ? `${first} and ${more} more` : first,
+        sent: (whom: string) => `Sent to ${whom}`,
+        tooLate: "It was sent already, and can't be undone.",
+        failed: "The email couldn't be sent. Try again.",
+        badAddress: "One of the addresses isn't valid.",
+        tooLarge: (name: string) => `${name} is too large to attach.`,
+        uploadFailed: (name: string) =>
+            `${name} couldn't be attached. Try again.`,
+    },
+    reply: {
+        modes: {
+            reply: "Reply",
+            all: "Reply all",
+            forward: "Forward",
+        },
+        modesLabel: "Reply, reply all or forward",
+        replyTo: (name: string) => `Reply to ${name}`,
+        yours: (mode: "reply" | "all" | "forward", name: string) =>
+            mode === "forward"
+                ? "Your forward, not sent yet"
+                : `Your ${mode === "all" ? "reply all" : "reply"} to ${name}, not sent yet`,
+        toLine: (name: string, copies: string[]) =>
+            copies.length ? `To ${name}, Cc ${and(copies)}` : `To ${name}`,
+        forwardTo: "Who should get it?",
+        placeholder: "Write your reply",
+        forwardPlaceholder: "Add a note, if you like",
+        quote: "The forwarded email",
+        pop: "Open in the compose window",
+    },
+    delivery: {
+        states: {
+            sending: "Sending",
+            delivered: "Delivered",
+            retrying: "Trying again",
+            failed: "Not delivered",
+        },
+        title: "How it was sent",
+        accepted: "Accepted",
+        acceptedText: (address: string) => `From ${address}, signed in`,
+        signed: "Signed",
+        signedText: (domain: string) => `DKIM, for ${domain}`,
+        notSigned: "Not signed",
+        waiting: "Waiting for the other server",
+        local: "Delivered to a Mailsis user",
+        deliveredTo: (host: string, encrypted: boolean) =>
+            `To ${host}, ${encrypted ? "encrypted with STARTTLS" : "not encrypted"}`,
+        /**
+         * When a delivery is tried again, and until when: "Next try in 15
+         * minutes, until 25 December."
+         */
+        nextTry: (at: number, until: number, now: number) => {
+            const minutes = Math.max(1, Math.round((at - now) / 60000));
+            const wait =
+                minutes < 60
+                    ? `${minutes} minute${minutes === 1 ? "" : "s"}`
+                    : `${Math.round(minutes / 60)} hour${Math.round(minutes / 60) === 1 ? "" : "s"}`;
+            const date = new Date(until);
+            return `Next try in ${wait}, until ${date.getDate()} ${MONTHS[date.getMonth()]}.`;
+        },
+        editAgain: "Edit and send again",
     },
 };

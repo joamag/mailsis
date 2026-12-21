@@ -9,6 +9,7 @@ import {
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Conversation } from "../../api/types";
+import { DraftProvider } from "../../state/DraftProvider";
 import { MailProvider } from "../../state/MailProvider";
 import { VIEW_KEY } from "../../state/preferences";
 import { PreferencesProvider } from "../../state/PreferencesProvider";
@@ -101,6 +102,9 @@ const server = (routes: Routes = {}, inbox: Conversation[] = INBOX) =>
         ],
         "PATCH /api/conversations": () => [200, { ids: ["x-1"] }],
         "PATCH /api/messages": () => [200, { changed: 1 }],
+        "GET /api/draft": () => [200, { draft: null }],
+        "PUT /api/draft": () => [200, {}],
+        "POST /api/send": () => [200, { id: "sent-1", send_at: 1 }],
         ...routes,
     });
 
@@ -111,7 +115,9 @@ const renderPage = () =>
                 <PreferencesProvider>
                     <ToastProvider>
                         <MailProvider>
-                            <MailPage />
+                            <DraftProvider>
+                                <MailPage />
+                            </DraftProvider>
                         </MailProvider>
                     </ToastProvider>
                 </PreferencesProvider>
@@ -270,14 +276,232 @@ describe("MailPage", () => {
         ).toBe(true);
     });
 
-    it("does nothing yet on Reply and Compose", async () => {
+    it("opens the compose window with Compose and C, and minimises it with Esc", async () => {
+        server();
+        await opened();
+
+        fireEvent.click(screen.getByRole("button", { name: "Compose" }));
+
+        const body = screen.getByRole("textbox", { name: "Message" });
+        fireEvent.change(body, { target: { value: "Fish." } });
+        fireEvent.keyDown(body, { key: "Escape" });
+
+        expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+        expect(
+            screen.getByRole("region", { name: "New message" }),
+        ).toBeInTheDocument();
+
+        press("c");
+
+        expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+            "Fish.",
+        );
+        expect(subject()).toBe(VIEWS.menu);
+    });
+
+    it("brings the maximised window back with Esc, then minimises it once nothing else is open", async () => {
+        server();
+        await opened();
+
+        press("c");
+        fireEvent.click(screen.getByRole("button", { name: "Make bigger" }));
+        expect(
+            screen.getByRole("button", { name: "Make smaller" }),
+        ).toBeInTheDocument();
+
+        fireEvent.keyDown(document, { key: "Escape" });
+        expect(
+            screen.getByRole("button", { name: "Make bigger" }),
+        ).toBeInTheDocument();
+
+        press("Escape");
+        expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+    });
+
+    it("sends from the compose window, telling it with Undo", async () => {
+        const requests = server();
+        await opened();
+
+        press("c");
+        fireEvent.change(screen.getByRole("combobox", { name: "To" }), {
+            target: { value: "ravi@example.com" },
+        });
+        fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), {
+            key: "Enter",
+            ctrlKey: true,
+        });
+
+        expect(await screen.findByRole("status")).toHaveTextContent(
+            "Sent to ravi@example.com",
+        );
+        expect(
+            screen.getByRole("button", { name: "Undo" }),
+        ).toBeInTheDocument();
+        expect(
+            screen.queryByRole("region", { name: "New message" }),
+        ).toBeNull();
+        expect(
+            requests.filter((request) => request.path === "/api/send"),
+        ).toHaveLength(1);
+    });
+
+    it("answers in place with Reply, and folds the reply with Esc", async () => {
         server();
         await opened();
 
         fireEvent.click(screen.getByRole("button", { name: "Reply" }));
-        fireEvent.click(screen.getByRole("button", { name: "Compose" }));
 
+        const body = screen.getByRole("textbox", { name: "Reply" });
+        expect(body).toHaveFocus();
+        fireEvent.change(body, { target: { value: "Fish." } });
+        fireEvent.keyDown(body, { key: "Escape" });
+
+        expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+        expect(
+            screen.getByRole("button", {
+                name: /Your reply to Tomás Reis, not sent yet/,
+            }),
+        ).toBeInTheDocument();
         expect(subject()).toBe(VIEWS.menu);
+
+        fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+
+        expect(
+            screen.getByRole("button", { name: "Forward", pressed: true }),
+        ).toBeInTheDocument();
+        expect(screen.getByRole("textbox", { name: "Forward" })).toHaveValue(
+            "Fish.",
+        );
+    });
+
+    it("answers with R, A and F, and shows a reply sent at once", async () => {
+        server();
+        await opened();
+
+        press("f");
+        expect(
+            screen.getByRole("button", { name: "Forward", pressed: true }),
+        ).toBeInTheDocument();
+
+        press("Escape");
+        press("a");
+        expect(
+            screen.getByRole("button", { name: "Reply", pressed: true }),
+        ).toBeInTheDocument();
+
+        press("Escape");
+        press("r");
+        const body = screen.getByRole("textbox", { name: "Reply" });
+        fireEvent.change(body, { target: { value: "Fish for all." } });
+        fireEvent.keyDown(body, { key: "Enter", metaKey: true });
+
+        expect(screen.getByText("Just now")).toBeInTheDocument();
+        expect(screen.getByText("Fish for all.")).toBeInTheDocument();
+    });
+
+    it("opens the chosen conversation to answer it, in List", async () => {
+        window.localStorage.setItem(VIEW_KEY, "list");
+        server();
+        renderPage();
+        await screen.findByText(VIEWS.contract);
+
+        press("r");
+
+        expect(
+            await screen.findByRole("textbox", { name: "Reply" }),
+        ).toBeInTheDocument();
+        expect(subject()).toBe(VIEWS.menu);
+    });
+
+    it("does nothing with R before a conversation is chosen", async () => {
+        window.localStorage.setItem(VIEW_KEY, "list");
+        server({}, []);
+        renderPage();
+        await screen.findByRole("heading", { name: "All clear" });
+
+        press("r");
+
+        expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    });
+
+    it("suggests the people of the mailbox in the address fields", async () => {
+        server({}, [
+            ...INBOX,
+            conversation(
+                "receipt",
+                {},
+                {
+                    from: { name: "Shop", address: "shop@example.com" },
+                    automatic: true,
+                },
+            ),
+        ]);
+        await opened();
+
+        const people = [
+            ...document.querySelectorAll<HTMLOptionElement>("#people option"),
+        ].map((option) => option.value);
+
+        expect(people).toEqual([
+            "Tomás Reis <tomas@northpier.example>",
+            "Lena Okafor <lena@okafor-legal.example>",
+            "Build server <builds@ci.example>",
+        ]);
+    });
+
+    it("edits and sends again an email that wasn't delivered", async () => {
+        server({
+            "GET /api/conversations/menu": () => [
+                200,
+                {
+                    thread: "menu",
+                    messages: [
+                        message({
+                            id: "menu-1",
+                            from: { name: "Nora Vale", address: NORA.address },
+                            to: [
+                                {
+                                    name: "Tomás Reis",
+                                    address: "tomas@northpier.example",
+                                },
+                            ],
+                            cc: [{ name: "", address: "ravi@example.com" }],
+                            subject: "Menu for Saturday",
+                            text: "Fish for all.",
+                            deliveries: [
+                                {
+                                    recipient: "tomas@northpier.example",
+                                    state: "failed",
+                                    reason: "No such user",
+                                    next_try: 0,
+                                    give_up: 0,
+                                    host: "",
+                                    encrypted: false,
+                                },
+                            ],
+                        }),
+                    ],
+                },
+            ],
+        });
+        await opened();
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Edit and send again" }),
+        );
+
+        expect(screen.getByRole("combobox", { name: "To" })).toHaveValue(
+            "Tomás Reis <tomas@northpier.example>",
+        );
+        expect(screen.getByRole("combobox", { name: "Cc" })).toHaveValue(
+            "ravi@example.com",
+        );
+        expect(screen.getByRole("textbox", { name: "Subject" })).toHaveValue(
+            "Menu for Saturday",
+        );
+        expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+            "Fish for all.",
+        );
     });
 
     it("shows the raw message with V, and closes it with Esc", async () => {

@@ -1,5 +1,6 @@
 import { MailPage } from "./pages/MailPage/MailPage";
 import { SignInPage } from "./pages/SignInPage/SignInPage";
+import { DraftProvider } from "./state/DraftProvider";
 import { MailProvider } from "./state/MailProvider";
 import { PreferencesProvider } from "./state/PreferencesProvider";
 import { useSession } from "./state/SessionProvider";
@@ -17,7 +18,9 @@ export function App() {
         <PreferencesProvider>
             <ToastProvider>
                 <MailProvider>
-                    <MailPage />
+                    <DraftProvider>
+                        <MailPage />
+                    </DraftProvider>
                 </MailProvider>
             </ToastProvider>
         </PreferencesProvider>

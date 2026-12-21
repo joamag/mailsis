@@ -5,6 +5,7 @@ import type {
     Kind,
     SessionView,
     UnreadCounts,
+    Upload,
 } from "./types";
 
 /**
@@ -63,6 +64,20 @@ async function request<T>(
     }
     return response.json() as Promise<T>;
 }
+
+/**
+ * An email to send, as the server takes it.
+ */
+export type Outgoing = {
+    to: string[];
+    cc: string[];
+    bcc: string[];
+    subject: string;
+    body: string;
+    reply_to?: string;
+    forward?: string;
+    uploads: string[];
+};
 
 /**
  * Which conversations to list.
@@ -124,6 +139,36 @@ export const api = {
         request<{ deleted: number }>("POST", "/api/conversations/delete", {
             threads,
         }),
+    draft: () => request<{ draft: unknown }>("GET", "/api/draft"),
+    saveDraft: (draft: unknown) => request<object>("PUT", "/api/draft", draft),
+    dropDraft: () => request<object>("DELETE", "/api/draft"),
+    upload: async (file: File) => {
+        const response = await fetch(
+            `/api/uploads?name=${encodeURIComponent(file.name)}`,
+            {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                    "Content-Type": file.type || "application/octet-stream",
+                    "X-Mailsis-CSRF": csrf,
+                },
+                body: file,
+            },
+        ).catch(() => {
+            throw new ApiError(0, "offline");
+        });
+        if (!response.ok) {
+            const answer = await response.json().catch(() => ({}));
+            throw new ApiError(response.status, answer.error ?? "unknown");
+        }
+        return (await response.json()) as Upload;
+    },
+    dropUpload: (id: string) =>
+        request<object>("DELETE", `/api/uploads/${encodeURIComponent(id)}`),
+    send: (outgoing: Outgoing) =>
+        request<{ id: string; send_at: number }>("POST", "/api/send", outgoing),
+    undo: (id: string) =>
+        request<object>("POST", `/api/send/${encodeURIComponent(id)}/undo`),
     raw: async (id: string) => {
         const response = await fetch(rawUrl(id), {
             credentials: "same-origin",

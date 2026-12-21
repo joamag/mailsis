@@ -75,3 +75,8 @@
     display: block;
     margin: 10px 0 -8px -10px;
 }
+
+/* A step that names each recipient, one line each. */
+.line {
+    display: block;
+}

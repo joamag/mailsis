@@ -117,3 +117,77 @@ describe("messages.mail", () => {
         );
     });
 });
+
+describe("messages.compose", () => {
+    it("names who an email went to, and how many more", () => {
+        expect(messages.compose.whom("Tomás Reis", 0)).toBe("Tomás Reis");
+        expect(messages.compose.whom("Tomás Reis", 2)).toBe(
+            "Tomás Reis and 2 more",
+        );
+        expect(messages.compose.sent("Tomás Reis")).toBe("Sent to Tomás Reis");
+    });
+
+    it("names a file that couldn't be attached", () => {
+        expect(messages.compose.remove("menu.pdf")).toBe("Remove menu.pdf");
+        expect(messages.compose.tooLarge("menu.pdf")).toBe(
+            "menu.pdf is too large to attach.",
+        );
+        expect(messages.compose.uploadFailed("menu.pdf")).toBe(
+            "menu.pdf couldn't be attached. Try again.",
+        );
+    });
+});
+
+describe("messages.reply", () => {
+    it("says who a reply goes to, and that one isn't sent yet", () => {
+        expect(messages.reply.replyTo("Tomás Reis")).toBe(
+            "Reply to Tomás Reis",
+        );
+        expect(messages.reply.yours("reply", "Tomás Reis")).toBe(
+            "Your reply to Tomás Reis, not sent yet",
+        );
+        expect(messages.reply.yours("all", "Tomás Reis")).toBe(
+            "Your reply all to Tomás Reis, not sent yet",
+        );
+        expect(messages.reply.yours("forward", "Tomás Reis")).toBe(
+            "Your forward, not sent yet",
+        );
+        expect(messages.reply.toLine("Tomás Reis", [])).toBe("To Tomás Reis");
+        expect(messages.reply.toLine("Tomás Reis", ["Sofia", "Ravi"])).toBe(
+            "To Tomás Reis, Cc Sofia and Ravi",
+        );
+    });
+});
+
+describe("messages.delivery", () => {
+    const NOW = new Date(2026, 11, 20, 12, 0).getTime();
+    const UNTIL = new Date(2026, 11, 23, 12, 0).getTime();
+
+    it("tells how a sent email was handled", () => {
+        expect(messages.delivery.acceptedText("nora@example.com")).toBe(
+            "From nora@example.com, signed in",
+        );
+        expect(messages.delivery.signedText("example.com")).toBe(
+            "DKIM, for example.com",
+        );
+        expect(messages.delivery.deliveredTo("mx.example.com", true)).toBe(
+            "To mx.example.com, encrypted with STARTTLS",
+        );
+        expect(messages.delivery.deliveredTo("mx.example.com", false)).toBe(
+            "To mx.example.com, not encrypted",
+        );
+    });
+
+    it.each([
+        [NOW - 1000, "1 minute"],
+        [NOW + 60 * 1000, "1 minute"],
+        [NOW + 15 * 60 * 1000, "15 minutes"],
+        [NOW + 59 * 60 * 1000, "59 minutes"],
+        [NOW + 60 * 60 * 1000, "1 hour"],
+        [NOW + 5 * 60 * 60 * 1000, "5 hours"],
+    ])("tells when a delivery is tried again: %i in %s", (at, wait) => {
+        expect(messages.delivery.nextTry(at, UNTIL, NOW)).toBe(
+            `Next try in ${wait}, until 23 December.`,
+        );
+    });
+});

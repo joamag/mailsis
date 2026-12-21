@@ -49,6 +49,10 @@ export type Conversation = {
     unread: boolean;
     starred: boolean;
     files: number;
+    /**
+     * Where its newest email stands, when the user sent it.
+     */
+    delivery?: DeliveryState | null;
 };
 
 export type ConversationPage = {
@@ -90,6 +94,37 @@ export type Route = {
 };
 
 /**
+ * Where a sent email stands with one of its recipients.
+ */
+export type DeliveryState = "sending" | "delivered" | "retrying" | "failed";
+
+export type DeliveryView = {
+    recipient: string;
+    state: DeliveryState;
+    reason: string;
+    /**
+     * When it is tried again, in milliseconds since the epoch.
+     */
+    next_try: number;
+    /**
+     * When it is given up, in milliseconds since the epoch.
+     */
+    give_up: number;
+    host: string;
+    encrypted: boolean;
+};
+
+/**
+ * A file uploaded for the draft.
+ */
+export type Upload = {
+    id: string;
+    name: string;
+    content_type: string;
+    size: number;
+};
+
+/**
  * An email, ready to be shown.
  */
 export type MessageView = Entry & {
@@ -100,6 +135,14 @@ export type MessageView = Entry & {
     checks: Checks | null;
     received: Received | null;
     route: Route | null;
+    /**
+     * The domain that signed the email with DKIM, when one did.
+     */
+    signed: string | null;
+    /**
+     * Where the user's own email stands with each recipient.
+     */
+    deliveries: DeliveryView[];
 };
 
 export type ConversationView = {
