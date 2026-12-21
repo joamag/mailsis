@@ -28,10 +28,12 @@ use mailsis_utils::AuthEngine;
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
 use tracing::{info, warn};
 
-use crate::app::{ApiError, SharedState};
+use crate::{
+    app::{ApiError, SharedState},
+    data::SessionRecord,
+};
 
 /// Name of the cookie that holds the session token.
 pub const COOKIE: &str = "mailsis_session";
@@ -84,24 +86,19 @@ impl FromRequestParts<SharedState> for Session {
     ) -> Result<Self, Self::Rejection> {
         let token = cookie(&parts.headers, COOKIE).ok_or(ApiError::Unauthorized)?;
         let token = digest(&token);
-        let database = state.mailbox.database();
-        let row = sqlx::query(
-            &database.sql("SELECT address, csrf, expires FROM sessions WHERE token = ?"),
-        )
-        .bind(&token)
-        .fetch_optional(database.pool())
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-        if row.try_get::<i64, _>("expires")? <= Utc::now().timestamp_millis() {
-            sqlx::query(&database.sql("DELETE FROM sessions WHERE token = ?"))
-                .bind(&token)
-                .execute(database.pool())
-                .await?;
+        let record = state
+            .data
+            .sessions
+            .find(&token)
+            .await?
+            .ok_or(ApiError::Unauthorized)?;
+        if record.expires <= Utc::now().timestamp_millis() {
+            state.data.sessions.delete(&token).await?;
             return Err(ApiError::Unauthorized);
         }
         let session = Session {
-            address: row.try_get("address")?,
-            csrf: row.try_get("csrf")?,
+            address: record.address,
+            csrf: record.csrf,
             token,
         };
         if !matches!(parts.method, Method::GET | Method::HEAD) {
@@ -249,21 +246,18 @@ pub async fn sign_in(
     let token = random_token();
     let csrf = random_token();
     let expires = now + SESSION_DAYS * 24 * 60 * 60 * 1000;
-    let database = state.mailbox.database();
-    sqlx::query(&database.sql("DELETE FROM sessions WHERE expires <= ?"))
-        .bind(now)
-        .execute(database.pool())
+    state.data.sessions.delete_expired(now).await?;
+    state
+        .data
+        .sessions
+        .create(&SessionRecord {
+            token: digest(&token),
+            address: address.to_string(),
+            csrf: csrf.clone(),
+            created: now,
+            expires,
+        })
         .await?;
-    sqlx::query(&database.sql(
-        "INSERT INTO sessions (token, address, csrf, created, expires) VALUES (?, ?, ?, ?, ?)",
-    ))
-    .bind(digest(&token))
-    .bind(address)
-    .bind(&csrf)
-    .bind(now)
-    .bind(expires)
-    .execute(database.pool())
-    .await?;
 
     let name = profile_name(&state, address).await?;
     info!(address = %address, "Signed in");
@@ -297,11 +291,7 @@ pub async fn sign_out(
     State(state): State<SharedState>,
     session: Session,
 ) -> Result<Response, ApiError> {
-    let database = state.mailbox.database();
-    sqlx::query(&database.sql("DELETE FROM sessions WHERE token = ?"))
-        .bind(&session.token)
-        .execute(database.pool())
-        .await?;
+    state.data.sessions.delete(&session.token).await?;
     info!(address = %session.address, "Signed out");
     let cookie = session_cookie("", 0, state.secure);
     Ok(([(header::SET_COOKIE, cookie)], Json(serde_json::json!({}))).into_response())
@@ -310,35 +300,21 @@ pub async fn sign_out(
 /// Returns the name of a user, creating their profile on first use with
 /// a name made from their address.
 pub async fn profile_name(state: &SharedState, address: &str) -> Result<String, ApiError> {
-    let database = state.mailbox.database();
-    let select = database.sql("SELECT name FROM profiles WHERE address = ?");
-    if let Some(row) = sqlx::query(&select)
-        .bind(address)
-        .fetch_optional(database.pool())
-        .await?
-    {
-        return Ok(row.try_get("name")?);
+    let profiles = &state.data.profiles;
+    if let Some(name) = profiles.name(address).await? {
+        return Ok(name);
     }
     let name = name_from_address(address);
-    let insert = sqlx::query(
-        &database.sql("INSERT INTO profiles (address, name, created) VALUES (?, ?, ?)"),
-    )
-    .bind(address)
-    .bind(&name)
-    .bind(Utc::now().timestamp_millis())
-    .execute(database.pool())
-    .await;
+    let created = profiles
+        .create(address, &name, Utc::now().timestamp_millis())
+        .await;
 
     // Another request may have created the profile at the same time
-    if insert.is_err() {
-        if let Some(row) = sqlx::query(&select)
-            .bind(address)
-            .fetch_optional(database.pool())
-            .await?
-        {
-            return Ok(row.try_get("name")?);
+    if created.is_err() {
+        if let Some(name) = profiles.name(address).await? {
+            return Ok(name);
         }
-        insert?;
+        created?;
     }
     Ok(name)
 }
@@ -420,6 +396,7 @@ fn constant_eq(first: &[u8], second: &[u8]) -> bool {
 mod tests {
     use axum::http::{Method, StatusCode};
     use serde_json::json;
+    use sqlx::Row;
 
     use super::*;
     use crate::app::tests::TestApp;

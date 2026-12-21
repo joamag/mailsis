@@ -21,7 +21,8 @@ use serde_json::json;
 use crate::{
     app::{ApiError, SharedState},
     auth::Session,
-    delivery::{deliveries_of, summary, DeliveryState},
+    data::DeliveryState,
+    delivery::{deliveries_of, summary},
     view::{clean_html, content_type, disposition, parse, MessageView},
 };
 

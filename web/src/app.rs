@@ -27,7 +27,7 @@ use tower_http::{
 use tracing::error;
 
 use crate::{
-    auth, auth::Throttle, compose, compose::UPLOAD_LIMIT, delivery::Delivery, events,
+    auth, auth::Throttle, compose, compose::UPLOAD_LIMIT, data::Data, delivery::Delivery, events,
     events::Events, mail, send, send::Sending,
 };
 
@@ -39,6 +39,8 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data: 
 /// The state shared by every request.
 pub struct AppState {
     pub mailbox: Mailbox<FileStorageEngine>,
+    /// The records of the web server, beside the mailbox in its database.
+    pub data: Data,
     pub auth: MemoryAuthEngine,
     pub throttle: Throttle,
     pub events: Events,
@@ -232,6 +234,7 @@ pub mod tests {
             .unwrap();
             let root = temp_dir.path().join("mailbox");
             let mut state = AppState {
+                data: Data::new(database.clone()),
                 mailbox: Mailbox::new(database, storage, vec![]),
                 auth: MemoryAuthEngine::from_map(credentials),
                 throttle: Throttle::default(),

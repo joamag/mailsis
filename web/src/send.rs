@@ -28,7 +28,6 @@ use mail_parser::MimeHeaders;
 use mailsis_utils::{DkimConfig, EmailMessage, Folder, MessageRouter, StorageEngine};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::Row;
 use tokio::{sync::Notify, time::sleep};
 use tokio_rustls::rustls::pki_types::{pem::PemObject, PrivateKeyDer};
 use tracing::{error, info, warn};
@@ -37,8 +36,8 @@ use uuid::Uuid;
 use crate::{
     app::{ApiError, SharedState},
     auth::{profile_name, Session},
-    compose::{find_upload, read_upload, remove_upload},
-    delivery::{record, DeliveryState, Outcome},
+    compose::{read_upload, remove_upload},
+    data::{DeliveryState, HeldEmail, Outcome},
     view::{content_type, parse},
 };
 
@@ -53,6 +52,9 @@ const OUTBOX: &str = ".outbox";
 
 /// Time between two looks at the emails whose hold ended.
 const TICK: Duration = Duration::from_millis(500);
+
+/// Held emails released in one look at the outbox.
+const RELEASES: i64 = 20;
 
 /// Headers signed with DKIM, those a reader sees and trusts.
 const SIGNED: &[&str] = &[
@@ -269,7 +271,10 @@ pub async fn send(
 
     let mut uploads = Vec::with_capacity(outgoing.uploads.len());
     for upload in &outgoing.uploads {
-        let upload = find_upload(&state, &account, upload)
+        let upload = state
+            .data
+            .uploads
+            .find(&account, upload)
             .await?
             .ok_or(ApiError::BadRequest("upload"))?;
         let bytes = read_upload(&state, &upload.id).await?;
@@ -298,19 +303,15 @@ pub async fn send(
         .collect();
     let now = Utc::now().timestamp_millis();
     let send_at = now + state.sending.hold;
-    let database = state.mailbox.database();
-    sqlx::query(&database.sql(
-        "INSERT INTO outbox (id, account, recipients, send_at, state, created) \
-         VALUES (?, ?, ?, ?, ?, ?)",
-    ))
-    .bind(&id)
-    .bind(&account)
-    .bind(serde_json::to_string(&recipients).unwrap_or_default())
-    .bind(send_at)
-    .bind("held")
-    .bind(now)
-    .execute(database.pool())
-    .await?;
+    let held = HeldEmail {
+        id: id.clone(),
+        account: account.clone(),
+        recipients: recipients
+            .iter()
+            .map(|recipient| recipient.to_string())
+            .collect(),
+    };
+    state.data.outbox.hold(&held, send_at, now).await?;
 
     // The files are in the email now, and wait no more
     for upload in uploads {
@@ -326,18 +327,7 @@ pub async fn undo(
     session: Session,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let database = state.mailbox.database();
-    let changed = sqlx::query(
-        &database.sql("UPDATE outbox SET state = ? WHERE id = ? AND account = ? AND state = ?"),
-    )
-    .bind("undone")
-    .bind(&id)
-    .bind(&session.address)
-    .bind("held")
-    .execute(database.pool())
-    .await?
-    .rows_affected();
-    if changed == 0 {
+    if !state.data.outbox.undo(&session.address, &id).await? {
         return Err(ApiError::BadRequest("sent"));
     }
     let _ = tokio::fs::remove_file(state.root.join(OUTBOX).join(format!("{id}.eml"))).await;
@@ -349,14 +339,7 @@ pub async fn undo(
 /// left half released when the server stopped is released again.
 pub fn spawn_outbox(state: SharedState) {
     tokio::spawn(async move {
-        let database = state.mailbox.database();
-        if let Err(failure) =
-            sqlx::query(&database.sql("UPDATE outbox SET state = ? WHERE state = ?"))
-                .bind("held")
-                .bind("releasing")
-                .execute(database.pool())
-                .await
-        {
+        if let Err(failure) = state.data.outbox.recover().await {
             error!(error = %failure, "Failed to read the outbox");
         }
         loop {
@@ -373,33 +356,18 @@ pub fn spawn_outbox(state: SharedState) {
 
 /// Releases the held emails whose time came, each once.
 pub async fn release_due(state: &SharedState) -> Result<usize, ApiError> {
-    let database = state.mailbox.database();
-    let rows = sqlx::query(&database.sql(
-        "SELECT id, account, recipients FROM outbox WHERE state = ? AND send_at <= ? \
-         ORDER BY send_at LIMIT 20",
-    ))
-    .bind("held")
-    .bind(Utc::now().timestamp_millis())
-    .fetch_all(database.pool())
-    .await?;
+    let due = state
+        .data
+        .outbox
+        .due(Utc::now().timestamp_millis(), RELEASES)
+        .await?;
     let mut released = 0;
-    for row in rows {
-        let id: String = row.try_get("id")?;
-        let claimed =
-            sqlx::query(&database.sql("UPDATE outbox SET state = ? WHERE id = ? AND state = ?"))
-                .bind("releasing")
-                .bind(&id)
-                .bind("held")
-                .execute(database.pool())
-                .await?
-                .rows_affected();
-        if claimed == 0 {
+    for held in due {
+        // Another release may have claimed it in the meantime
+        if !state.data.outbox.claim(&held.id).await? {
             continue;
         }
-        let account: String = row.try_get("account")?;
-        let recipients: Vec<String> =
-            serde_json::from_str(&row.try_get::<String, _>("recipients")?).unwrap_or_default();
-        release(state, &id, &account, &recipients).await?;
+        release(state, &held.id, &held.account, &held.recipients).await?;
         released += 1;
     }
     Ok(released)
@@ -466,7 +434,17 @@ async fn release(
                 host: "Mailsis",
                 encrypted: true,
             };
-            record(state, account, id, recipient, outcome).await?;
+            state
+                .data
+                .deliveries
+                .create(
+                    account,
+                    id,
+                    recipient,
+                    &outcome,
+                    Utc::now().timestamp_millis(),
+                )
+                .await?;
         } else {
             let outcome = Outcome {
                 state: DeliveryState::Sending,
@@ -474,16 +452,21 @@ async fn release(
                 host: "",
                 encrypted: false,
             };
-            record(state, account, id, recipient, outcome).await?;
+            state
+                .data
+                .deliveries
+                .create(
+                    account,
+                    id,
+                    recipient,
+                    &outcome,
+                    Utc::now().timestamp_millis(),
+                )
+                .await?;
         }
     }
 
-    let database = state.mailbox.database();
-    sqlx::query(&database.sql("UPDATE outbox SET state = ? WHERE id = ?"))
-        .bind("sent")
-        .bind(id)
-        .execute(database.pool())
-        .await?;
+    state.data.outbox.sent(id).await?;
     let _ = tokio::fs::remove_file(&path).await;
     state.events.changed(account);
     state.sending.wake.notify_waiters();
@@ -502,12 +485,11 @@ mod tests {
     };
     use mailsis_utils::Folder;
     use serde_json::json;
+    use sqlx::Row;
 
     use super::*;
     use crate::{
-        app::tests::TestApp,
-        auth::CSRF_HEADER,
-        delivery::{deliveries_of, DeliveryState},
+        app::tests::TestApp, auth::CSRF_HEADER, data::DeliveryState, delivery::deliveries_of,
     };
 
     /// The public key of `certs/server.key.pem`, which signs in these tests.
@@ -799,7 +781,11 @@ mod tests {
 
         // The uploaded file is in the email now, and waits no more
         let upload_id = upload["id"].as_str().unwrap();
-        assert!(find_upload(&app.state, "nora@example.com", upload_id)
+        assert!(app
+            .state
+            .data
+            .uploads
+            .find("nora@example.com", upload_id)
             .await
             .unwrap()
             .is_none());

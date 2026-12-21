@@ -12,7 +12,6 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use chrono::Utc;
 use mail_auth::{common::cache::NoCache, MessageAuthenticator, MX};
 use serde::Serialize;
-use sqlx::Row;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -29,9 +28,11 @@ use tokio_rustls::{
     TlsConnector,
 };
 use tracing::{error, info, warn};
-use uuid::Uuid;
 
-use crate::app::{ApiError, SharedState};
+use crate::{
+    app::{ApiError, SharedState},
+    data::{DeliveryRecord, DeliveryState, Outcome},
+};
 
 /// Port of the SMTP servers that take mail from other servers.
 const SMTP_PORT: u16 = 25;
@@ -45,83 +46,11 @@ const TICK: Duration = Duration::from_secs(5);
 /// Mail servers of a domain tried in one attempt, in order of preference.
 const SERVERS: usize = 3;
 
+/// Deliveries tried in one look at the queue.
+const DELIVERIES: i64 = 10;
+
 /// Lines of an answer read at most, so that a server can't send one forever.
 const LINES: usize = 100;
-
-/// Where a delivery stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DeliveryState {
-    /// On its way, before its first try ends.
-    Sending,
-    /// Accepted by the other server.
-    Delivered,
-    /// Waiting for another try, after a failure that may pass.
-    Retrying,
-    /// Given up, or refused.
-    Failed,
-}
-
-impl DeliveryState {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            DeliveryState::Sending => "sending",
-            DeliveryState::Delivered => "delivered",
-            DeliveryState::Retrying => "retrying",
-            DeliveryState::Failed => "failed",
-        }
-    }
-
-    pub fn parse(value: &str) -> Self {
-        match value {
-            "delivered" => DeliveryState::Delivered,
-            "retrying" => DeliveryState::Retrying,
-            "failed" => DeliveryState::Failed,
-            _ => DeliveryState::Sending,
-        }
-    }
-}
-
-/// How a try of a delivery ended.
-pub struct Outcome<'a> {
-    pub state: DeliveryState,
-    /// Why it failed, as the other server said it.
-    pub reason: &'a str,
-    /// The server that took it, or was tried last.
-    pub host: &'a str,
-    pub encrypted: bool,
-}
-
-/// Records a new delivery of the email `message` of `account` to `recipient`.
-pub async fn record(
-    state: &SharedState,
-    account: &str,
-    message: &str,
-    recipient: &str,
-    outcome: Outcome<'_>,
-) -> Result<(), ApiError> {
-    let now = Utc::now().timestamp_millis();
-    let database = state.mailbox.database();
-    sqlx::query(&database.sql(
-        "INSERT INTO deliveries (id, account, message, recipient, state, attempts, next_try, \
-         reason, host, encrypted, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ))
-    .bind(Uuid::new_v4().to_string())
-    .bind(account)
-    .bind(message)
-    .bind(recipient)
-    .bind(outcome.state.as_str())
-    .bind(0_i64)
-    .bind(now)
-    .bind(outcome.reason)
-    .bind(outcome.host)
-    .bind(outcome.encrypted as i64)
-    .bind(now)
-    .bind(now)
-    .execute(database.pool())
-    .await?;
-    Ok(())
-}
 
 /// A delivery, as the interface shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -137,42 +66,41 @@ pub struct DeliveryView {
     pub encrypted: bool,
 }
 
+impl DeliveryView {
+    /// Shows a delivery, which is given up `give_up` milliseconds after it began.
+    pub fn new(record: DeliveryRecord, give_up: i64) -> Self {
+        Self {
+            recipient: record.recipient,
+            state: record.state,
+            reason: record.reason,
+            next_try: record.next_try,
+            give_up: record.created + give_up,
+            host: record.host,
+            encrypted: record.encrypted,
+        }
+    }
+}
+
 /// Returns the deliveries of some emails of `account`, by email.
 pub async fn deliveries_of(
     state: &SharedState,
     account: &str,
     messages: &[String],
 ) -> Result<HashMap<String, Vec<DeliveryView>>, ApiError> {
-    let mut found: HashMap<String, Vec<DeliveryView>> = HashMap::new();
-    for chunk in messages.chunks(100) {
-        let sql = format!(
-            "SELECT message, recipient, state, reason, next_try, host, encrypted, created \
-             FROM deliveries WHERE account = ? AND message IN ({}) ORDER BY recipient",
-            vec!["?"; chunk.len()].join(", ")
-        );
-        let database = state.mailbox.database();
-        let sql = database.sql(&sql);
-        let mut query = sqlx::query(&sql).bind(account);
-        for message in chunk {
-            query = query.bind(message);
-        }
-        for row in query.fetch_all(database.pool()).await? {
-            let created: i64 = row.try_get("created")?;
-            found
-                .entry(row.try_get("message")?)
-                .or_default()
-                .push(DeliveryView {
-                    recipient: row.try_get("recipient")?,
-                    state: DeliveryState::parse(&row.try_get::<String, _>("state")?),
-                    reason: row.try_get("reason")?,
-                    next_try: row.try_get("next_try")?,
-                    give_up: created + state.delivery.give_up,
-                    host: row.try_get("host")?,
-                    encrypted: row.try_get::<i64, _>("encrypted")? != 0,
-                });
-        }
-    }
-    Ok(found)
+    Ok(state
+        .data
+        .deliveries
+        .of(account, messages)
+        .await?
+        .into_iter()
+        .map(|(message, records)| {
+            let views = records
+                .into_iter()
+                .map(|record| DeliveryView::new(record, state.delivery.give_up))
+                .collect();
+            (message, views)
+        })
+        .collect())
 }
 
 /// Where an email stands as a whole: failed when one of its deliveries
@@ -527,27 +455,24 @@ async fn attempt(
 
 /// Tries the deliveries whose time came, each once, and returns how many.
 pub async fn deliver_due(state: &SharedState) -> Result<usize, ApiError> {
-    let database = state.mailbox.database();
-    let now = Utc::now().timestamp_millis();
-    let rows = sqlx::query(&database.sql(
-        "SELECT id, account, message, recipient, attempts, created FROM deliveries \
-         WHERE state IN (?, ?) AND next_try <= ? ORDER BY next_try LIMIT 10",
-    ))
-    .bind(DeliveryState::Sending.as_str())
-    .bind(DeliveryState::Retrying.as_str())
-    .bind(now)
-    .fetch_all(database.pool())
-    .await?;
-    for row in &rows {
-        let id: String = row.try_get("id")?;
-        let account: String = row.try_get("account")?;
-        let message: String = row.try_get("message")?;
-        let recipient: String = row.try_get("recipient")?;
-        let attempts: i64 = row.try_get::<i64, _>("attempts")? + 1;
-        let created: i64 = row.try_get("created")?;
+    let due = state
+        .data
+        .deliveries
+        .due(Utc::now().timestamp_millis(), DELIVERIES)
+        .await?;
+    for delivery in &due {
+        let DeliveryRecord {
+            id,
+            account,
+            message,
+            recipient,
+            created,
+            ..
+        } = delivery;
+        let attempts = delivery.attempts + 1;
 
-        let result = match state.mailbox.raw(&account, &message).await {
-            Ok(raw) => attempt(&state.delivery, &account, &recipient, &raw).await,
+        let result = match state.mailbox.raw(account, message).await {
+            Ok(raw) => attempt(&state.delivery, account, recipient, &raw).await,
             Err(_) => Err((
                 String::new(),
                 Failure::Permanent(
@@ -568,7 +493,7 @@ pub async fn deliver_due(state: &SharedState) -> Result<usize, ApiError> {
                 )
             }
             Err((host, failure)) => {
-                let given_up = now - created >= state.delivery.give_up;
+                let given_up = now - *created >= state.delivery.give_up;
                 let next = match failure {
                     Failure::Permanent(_) => DeliveryState::Failed,
                     Failure::Transient(_) if given_up => DeliveryState::Failed,
@@ -584,23 +509,20 @@ pub async fn deliver_due(state: &SharedState) -> Result<usize, ApiError> {
                 (next, failure.reason().to_string(), host, false, next_try)
             }
         };
-        sqlx::query(&database.sql(
-            "UPDATE deliveries SET state = ?, attempts = ?, next_try = ?, reason = ?, host = ?, \
-             encrypted = ?, updated = ? WHERE id = ?",
-        ))
-        .bind(next.as_str())
-        .bind(attempts)
-        .bind(next_try)
-        .bind(reason)
-        .bind(host)
-        .bind(encrypted as i64)
-        .bind(now)
-        .bind(&id)
-        .execute(database.pool())
-        .await?;
-        state.events.changed(&account);
+        let outcome = Outcome {
+            state: next,
+            reason: &reason,
+            host: &host,
+            encrypted,
+        };
+        state
+            .data
+            .deliveries
+            .update(id, &outcome, attempts, next_try, now)
+            .await?;
+        state.events.changed(account);
     }
-    Ok(rows.len())
+    Ok(due.len())
 }
 
 /// Tries the deliveries whose time came, until the server stops.
@@ -625,6 +547,7 @@ pub mod tests {
     use axum::http::{Method, StatusCode};
     use mailsis_utils::load_tls_server_config;
     use serde_json::json;
+    use sqlx::Row;
     use tokio::{io::AsyncReadExt, net::TcpListener};
     use tokio_rustls::TlsAcceptor;
 

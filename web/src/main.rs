@@ -8,6 +8,7 @@
 mod app;
 mod auth;
 mod compose;
+mod data;
 mod delivery;
 mod events;
 mod mail;
@@ -35,6 +36,7 @@ use tracing::{error, info, warn};
 use crate::{
     app::{app, AppState},
     auth::Throttle,
+    data::Data,
     delivery::{opportunistic_tls, spawn_delivery, Delivery},
     events::Events,
     send::{spawn_outbox, Sending, Signer},
@@ -134,6 +136,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         })
         .ok();
     let state = Arc::new(AppState {
+        data: Data::new(database.clone()),
         mailbox: Mailbox::new(database, storage, rules),
         auth,
         throttle: Throttle::default(),

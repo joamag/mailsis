@@ -14,14 +14,14 @@ use axum::{
     Json,
 };
 use chrono::Utc;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{
     app::{ApiError, SharedState},
     auth::Session,
+    data::Upload,
 };
 
 /// Most bytes of a draft, as JSON.
@@ -42,13 +42,8 @@ pub async fn draft(
     State(state): State<SharedState>,
     session: Session,
 ) -> Result<Json<Value>, ApiError> {
-    let database = state.mailbox.database();
-    let row = sqlx::query(&database.sql("SELECT data FROM drafts WHERE account = ?"))
-        .bind(&session.address)
-        .fetch_optional(database.pool())
-        .await?;
-    let draft = match row {
-        Some(row) => serde_json::from_str(&row.try_get::<String, _>(0)?).unwrap_or(Value::Null),
+    let draft = match state.data.drafts.find(&session.address).await? {
+        Some(data) => serde_json::from_str(&data).unwrap_or(Value::Null),
         None => Value::Null,
     };
     Ok(Json(json!({ "draft": draft })))
@@ -64,19 +59,11 @@ pub async fn save_draft(
     if data.len() > DRAFT_LENGTH || !draft.is_object() {
         return Err(ApiError::BadRequest("draft"));
     }
-    let database = state.mailbox.database();
-    let mut transaction = database.pool().begin().await?;
-    sqlx::query(&database.sql("DELETE FROM drafts WHERE account = ?"))
-        .bind(&session.address)
-        .execute(&mut *transaction)
+    state
+        .data
+        .drafts
+        .save(&session.address, &data, Utc::now().timestamp_millis())
         .await?;
-    sqlx::query(&database.sql("INSERT INTO drafts (account, data, updated) VALUES (?, ?, ?)"))
-        .bind(&session.address)
-        .bind(data)
-        .bind(Utc::now().timestamp_millis())
-        .execute(&mut *transaction)
-        .await?;
-    transaction.commit().await?;
     Ok(Json(json!({})))
 }
 
@@ -85,21 +72,8 @@ pub async fn drop_draft(
     State(state): State<SharedState>,
     session: Session,
 ) -> Result<Json<Value>, ApiError> {
-    let database = state.mailbox.database();
-    sqlx::query(&database.sql("DELETE FROM drafts WHERE account = ?"))
-        .bind(&session.address)
-        .execute(database.pool())
-        .await?;
+    state.data.drafts.delete(&session.address).await?;
     Ok(Json(json!({})))
-}
-
-/// A file that waits to be sent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Upload {
-    pub id: String,
-    pub name: String,
-    pub content_type: String,
-    pub size: i64,
 }
 
 /// The name of an uploaded file.
@@ -188,19 +162,11 @@ pub async fn upload(
     tokio::fs::write(&path, &body)
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?;
-    let database = state.mailbox.database();
-    sqlx::query(&database.sql(
-        "INSERT INTO uploads (id, account, name, content_type, size, created) \
-         VALUES (?, ?, ?, ?, ?, ?)",
-    ))
-    .bind(&upload.id)
-    .bind(&session.address)
-    .bind(&upload.name)
-    .bind(&upload.content_type)
-    .bind(upload.size)
-    .bind(Utc::now().timestamp_millis())
-    .execute(database.pool())
-    .await?;
+    state
+        .data
+        .uploads
+        .create(&session.address, &upload, Utc::now().timestamp_millis())
+        .await?;
     Ok(Json(upload))
 }
 
@@ -210,37 +176,14 @@ pub async fn drop_upload(
     session: Session,
     UrlPath(id): UrlPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let upload = find_upload(&state, &session.address, &id)
+    let upload = state
+        .data
+        .uploads
+        .find(&session.address, &id)
         .await?
         .ok_or(ApiError::NotFound)?;
     remove_upload(&state, &upload.id).await?;
     Ok(Json(json!({})))
-}
-
-/// Returns a file the user uploaded, by its identifier, and none of anyone else's.
-pub async fn find_upload(
-    state: &SharedState,
-    account: &str,
-    id: &str,
-) -> Result<Option<Upload>, ApiError> {
-    let database = state.mailbox.database();
-    let row = sqlx::query(
-        &database
-            .sql("SELECT id, name, content_type, size FROM uploads WHERE id = ? AND account = ?"),
-    )
-    .bind(id)
-    .bind(account)
-    .fetch_optional(database.pool())
-    .await?;
-    Ok(match row {
-        Some(row) => Some(Upload {
-            id: row.try_get("id")?,
-            name: row.try_get("name")?,
-            content_type: row.try_get("content_type")?,
-            size: row.try_get("size")?,
-        }),
-        None => None,
-    })
 }
 
 /// Reads the bytes of an uploaded file.
@@ -252,11 +195,7 @@ pub async fn read_upload(state: &SharedState, id: &str) -> Result<Vec<u8>, ApiEr
 
 /// Removes an uploaded file and its record.
 pub async fn remove_upload(state: &SharedState, id: &str) -> Result<(), ApiError> {
-    let database = state.mailbox.database();
-    sqlx::query(&database.sql("DELETE FROM uploads WHERE id = ?"))
-        .bind(id)
-        .execute(database.pool())
-        .await?;
+    state.data.uploads.delete(id).await?;
     match tokio::fs::remove_file(upload_path(&state.root, id)).await {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -266,13 +205,13 @@ pub async fn remove_upload(state: &SharedState, id: &str) -> Result<(), ApiError
 
 /// Removes the files that waited longer than a day without being sent.
 async fn forget_old_uploads(state: &SharedState) -> Result<(), ApiError> {
-    let database = state.mailbox.database();
-    let rows = sqlx::query(&database.sql("SELECT id FROM uploads WHERE created < ?"))
-        .bind(Utc::now().timestamp_millis() - UPLOAD_AGE)
-        .fetch_all(database.pool())
+    let old = state
+        .data
+        .uploads
+        .older_than(Utc::now().timestamp_millis() - UPLOAD_AGE)
         .await?;
-    for row in rows {
-        remove_upload(state, &row.try_get::<String, _>(0)?).await?;
+    for id in old {
+        remove_upload(state, &id).await?;
     }
     Ok(())
 }
@@ -395,11 +334,19 @@ mod tests {
         assert_eq!(read_upload(&app.state, id).await.unwrap(), b"%PDF-1.4");
 
         // It is found by its owner only
-        assert!(find_upload(&app.state, "nora@example.com", id)
+        assert!(app
+            .state
+            .data
+            .uploads
+            .find("nora@example.com", id)
             .await
             .unwrap()
             .is_some());
-        assert!(find_upload(&app.state, "ravi@example.com", id)
+        assert!(app
+            .state
+            .data
+            .uploads
+            .find("ravi@example.com", id)
             .await
             .unwrap()
             .is_none());
@@ -426,7 +373,11 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::OK);
-        assert!(find_upload(&app.state, "nora@example.com", id)
+        assert!(app
+            .state
+            .data
+            .uploads
+            .find("nora@example.com", id)
             .await
             .unwrap()
             .is_none());
@@ -476,7 +427,11 @@ mod tests {
         )
         .await;
         let id = old["id"].as_str().unwrap();
-        assert!(find_upload(&app.state, "nora@example.com", id)
+        assert!(app
+            .state
+            .data
+            .uploads
+            .find("nora@example.com", id)
             .await
             .unwrap()
             .is_none());
