@@ -175,7 +175,13 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
                 return Ok(());
             }
             self.mailbox = Some(mailbox_name.clone());
-            let messages = match self.search_messages("").await.ok() {
+            let synced = self.sync_index().await.is_ok();
+            let messages = if synced {
+                self.search_messages("").await.ok()
+            } else {
+                None
+            };
+            let messages = match messages {
                 Some(messages) => messages,
                 None => {
                     self.mailbox = None;
@@ -352,9 +358,12 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
 
         // Obtain the range of UIDs that are meant to be fetched, converting
         // the string based IMAP range into a rust one
+        // Fetch only the messages that exist, as a client may ask past the
+        // last one, or of a folder with none
         let range = uid_fetch_range_str(parts[3], messages.len() as u32).ok_or("Invalid range")?;
-        let (start, end) = ((*range.start() - 1) as usize, (*range.end() - 1) as usize);
-        let messages_range = &messages[start..=end];
+        let start = (*range.start()).max(1) as usize - 1;
+        let end = (*range.end() as usize).min(messages.len());
+        let messages_range = messages.get(start..end).unwrap_or_default();
 
         // Save the message indices in a hashmap for faster lookup
         let message_indices: std::collections::HashMap<_, _> = messages
@@ -431,6 +440,11 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
         writer: &mut W,
         tag: &str,
     ) -> Result<(), Box<dyn Error>> {
+        // Bring the index in line with the stored files, as clients send a
+        // NOOP to learn of new email
+        if let Err(error) = self.sync_index().await {
+            warn!(error = %error, "Failed to sync messages");
+        }
         self.write_response(writer, tag, "OK", "NOOP completed")
             .await?;
         Ok(())
@@ -449,8 +463,20 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
         Ok(messages)
     }
 
+    /// Brings the index of the user in line with the stored files, which
+    /// happens on SELECT, EXAMINE and NOOP rather than on every command.
+    async fn sync_index(&self) -> Result<(), Box<dyn Error>> {
+        if let Some(index) = &self.index {
+            index
+                .sync(self.username())
+                .await
+                .map_err(|error| format!("Failed to sync messages: {error}"))?;
+        }
+        Ok(())
+    }
+
     /// Returns the emails of the selected folder, the inbox by default,
-    /// oldest first, after bringing the index in line with the stored files.
+    /// oldest first, as the index holds them.
     async fn folder_entries(
         &self,
         index: &Mailbox<S>,
@@ -460,10 +486,6 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
             .as_deref()
             .and_then(Folder::parse)
             .unwrap_or(Folder::Inbox);
-        index
-            .sync(self.username())
-            .await
-            .map_err(|error| format!("Failed to sync messages: {error}"))?;
         let entries = index
             .entries(self.username(), folder)
             .await
@@ -837,6 +859,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_imap_noop_syncs() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        let (_, mut server) = duplex(1024);
+        let parts = vec!["A1", "SELECT", "INBOX"];
+        session
+            .handle_select(&mut server, "A1", &parts)
+            .await
+            .unwrap();
+        let message = EmailMessage::with_id(
+            "third".to_string(),
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            String::new(),
+            "Subject: third\r\n\r\nBody".to_string(),
+        );
+        session.storage_engine.store(&message).await.unwrap();
+
+        // A new email shows up on the next NOOP, not on every command
+        assert_eq!(session.search_messages("").await.unwrap().len(), 2);
+        session.handle_noop(&mut server, "A2").await.unwrap();
+        assert_eq!(session.search_messages("").await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
     async fn test_imap_unknown_command() {
         let mut session = test_session();
 
@@ -1042,6 +1089,8 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let mut session = test_indexed_session(&temp_dir).await;
         session.mailbox = Some("INBOX".to_string());
+        let index = session.index.clone().unwrap();
+        index.sync("user@example.com").await.unwrap();
 
         let (mut client, mut server) = duplex(4096);
         let parts = vec!["A1", "UID", "FETCH", "1", "(BODY[])"];
@@ -1055,7 +1104,6 @@ mod tests {
         client.read_to_string(&mut output).await.unwrap();
         assert!(output.contains("Subject: first"));
 
-        let index = session.index.clone().unwrap();
         let first = index
             .entry("user@example.com", "first")
             .await
@@ -1068,6 +1116,28 @@ mod tests {
             .unwrap();
         assert!(first.seen);
         assert!(!second.seen);
+    }
+
+    #[tokio::test]
+    async fn test_imap_uid_fetch_out_of_range() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        session.mailbox = Some("Archive".to_string());
+
+        // A folder with no email, or a range past the last one, fetches nothing
+        for range in ["1:*", "5:9", "3"] {
+            let (mut client, mut server) = duplex(4096);
+            let parts = vec!["A1", "UID", "FETCH", range, "(FLAGS)"];
+            session
+                .handle_uid_fetch(&mut server, "A1", &parts)
+                .await
+                .unwrap();
+            drop(server);
+
+            let mut output = String::new();
+            client.read_to_string(&mut output).await.unwrap();
+            assert_eq!(output, "A1 OK UID FETCH completed\r\n", "{range}");
+        }
     }
 
     #[tokio::test]
