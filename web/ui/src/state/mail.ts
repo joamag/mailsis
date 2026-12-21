@@ -7,6 +7,27 @@ import type {
 } from "../api/types";
 
 /**
+ * The folders, in the order they are offered.
+ */
+export const FOLDERS: Folder[] = ["inbox", "later", "sent", "archive", "trash"];
+
+/**
+ * The types of the inbox, in the order they are offered.
+ */
+export const KINDS: Kind[] = ["people", "receipts", "alerts", "reading"];
+
+/**
+ * The icon of each folder.
+ */
+export const FOLDER_ICONS = {
+    inbox: "inbox",
+    later: "later",
+    sent: "sent",
+    archive: "archive",
+    trash: "trash",
+} as const;
+
+/**
  * Where the user is: a folder, a type of the inbox, or a search of every folder.
  */
 export type Place = {

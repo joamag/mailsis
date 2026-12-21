@@ -10,6 +10,12 @@ const header = (props: Partial<ComponentProps<typeof Header>> = {}) => {
         onView: vi.fn(),
         onSearch: vi.fn(),
         onClearSearch: vi.fn(),
+        onFolder: vi.fn(),
+        onKind: vi.fn(),
+        onTheme: vi.fn(),
+        onSignOut: vi.fn(),
+        onCommands: vi.fn(),
+        onCompose: vi.fn(),
     };
     render(
         <Header
@@ -17,6 +23,9 @@ const header = (props: Partial<ComponentProps<typeof Header>> = {}) => {
             sided
             narrow={false}
             query=""
+            folder="inbox"
+            counts={{ folders: { inbox: 3 }, kinds: { people: 2 } }}
+            dark={false}
             {...handlers}
             {...props}
         />,
@@ -95,5 +104,50 @@ describe("Header", () => {
         fireEvent.click(screen.getByRole("button", { name: "Focus" }));
 
         expect(onView).toHaveBeenCalledWith("focus");
+    });
+
+    it("without the sidebar, holds the folders, the types, Search and Compose", () => {
+        const { onCommands, onCompose, onKind } = header({ sided: false });
+
+        expect(
+            screen.getByRole("button", { name: "Folders, now in Inbox" }),
+        ).toBeInTheDocument();
+        expect(screen.queryByRole("searchbox")).toBeNull();
+        expect(
+            screen.getByRole("navigation", { name: "Types" }),
+        ).toHaveTextContent("All3People2ReceiptsAlertsReading");
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Search and commands" }),
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Compose" }));
+        fireEvent.click(screen.getByRole("button", { name: /^People/ }));
+
+        expect(onCommands).toHaveBeenCalledOnce();
+        expect(onCompose).toHaveBeenCalledOnce();
+        expect(onKind).toHaveBeenCalledWith("people");
+        expect(
+            screen.getByRole("button", { name: "Search and commands" }),
+        ).toHaveTextContent("SearchCtrl K");
+    });
+
+    it("chooses no folder of its menu while a type or a search shows", () => {
+        header({ sided: false, kind: "people" });
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Folders, now in Inbox" }),
+        );
+
+        expect(
+            screen.getByRole("button", { name: /^Inbox/ }),
+        ).not.toHaveAttribute("aria-current");
+    });
+
+    it("keeps only the icon of Compose on phones", () => {
+        header({ sided: false, narrow: true });
+
+        expect(
+            screen.getByRole("button", { name: "Compose" }),
+        ).not.toHaveTextContent("Compose");
     });
 });

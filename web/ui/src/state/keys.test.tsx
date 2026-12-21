@@ -90,6 +90,26 @@ describe("useKeys", () => {
         },
     );
 
+    it.each(["ctrlKey", "metaKey"])(
+        "does what Ctrl or Cmd and a key stand for with %s, even while typing",
+        (modifier) => {
+            const k = vi.fn();
+            const chord = vi.fn();
+            const { getByLabelText } = render(
+                <Listening keys={{ k, "Mod+k": chord }} />,
+            );
+
+            fireEvent.keyDown(document.body, { key: "K", [modifier]: true });
+            fireEvent.keyDown(getByLabelText("Field"), {
+                key: "k",
+                [modifier]: true,
+            });
+
+            expect(chord).toHaveBeenCalledTimes(2);
+            expect(k).not.toHaveBeenCalled();
+        },
+    );
+
     it("leaves Enter on a button, which it presses already", () => {
         const Enter = vi.fn();
         const { getByRole, getByText } = render(<Listening keys={{ Enter }} />);

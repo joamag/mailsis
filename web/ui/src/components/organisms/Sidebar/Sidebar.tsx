@@ -1,11 +1,9 @@
 import type { Folder, Kind, UnreadCounts } from "../../../api/types";
+import { FOLDERS, FOLDER_ICONS, KINDS } from "../../../state/mail";
 import { messages } from "../../../strings/messages";
 import { Button } from "../../atoms/Button/Button";
 import { FolderEntry } from "../../molecules/FolderEntry/FolderEntry";
 import styles from "./Sidebar.module.css";
-
-const FOLDERS: Folder[] = ["inbox", "later", "sent", "archive", "trash"];
-const KINDS: Kind[] = ["people", "receipts", "alerts", "reading"];
 
 type Props = {
     folder: Folder;
@@ -39,13 +37,6 @@ export function Sidebar({
     onTheme,
     onSignOut,
 }: Props) {
-    const icons = {
-        inbox: "inbox",
-        later: "later",
-        sent: "sent",
-        archive: "archive",
-        trash: "trash",
-    } as const;
     return (
         <nav className={styles.sidebar} aria-label={messages.mail.folderLabel}>
             <span className={styles.compose}>
@@ -59,7 +50,7 @@ export function Sidebar({
                 <FolderEntry
                     key={each}
                     label={messages.mail.folders[each]}
-                    icon={icons[each]}
+                    icon={FOLDER_ICONS[each]}
                     count={each === "inbox" ? counts.folders.inbox : undefined}
                     countLabel={messages.mail.unreadCount}
                     chosen={

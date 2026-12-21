@@ -29,8 +29,29 @@
     }
 }
 
+/* On phones the toolbar fits in one row: its buttons are closer, and
+   Reply is its icon, its word kept for screen readers. */
 @media (max-width: 820px) {
+    .bar {
+        gap: 0;
+        padding: 6px 8px;
+    }
+
+    .bar button {
+        width: 36px;
+        min-width: 0;
+    }
+
     .position {
         display: none;
+    }
+
+    .reply span {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
     }
 }

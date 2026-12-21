@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { api, fileUrl } from "../../api/client";
-import type { FileView, MessageView } from "../../api/types";
+import type {
+    Conversation as Row,
+    FileView,
+    Kind,
+    MessageView,
+} from "../../api/types";
 import { EmptyState } from "../../components/organisms/EmptyState/EmptyState";
+import { HintBar } from "../../components/molecules/HintBar/HintBar";
+import { CommandBox } from "../../components/organisms/CommandBox/CommandBox";
 import { ComposeWindow } from "../../components/organisms/ComposeWindow/ComposeWindow";
 import { Conversation } from "../../components/organisms/Conversation/Conversation";
 import { Courier, pickupOf } from "../../components/organisms/Courier/Courier";
@@ -16,6 +23,8 @@ import { ReplyBox } from "../../components/organisms/ReplyBox/ReplyBox";
 import { Sidebar } from "../../components/organisms/Sidebar/Sidebar";
 import { Toast } from "../../components/organisms/Toast/Toast";
 import { MailTemplate } from "../../components/templates/MailTemplate/MailTemplate";
+import { commandsOf, matching } from "../../state/commands";
+import type { CommandId } from "../../state/commands";
 import {
     answeredOf,
     nameOf,
@@ -43,6 +52,11 @@ import { messages } from "../../strings/messages";
  * How long the search waits for the typing to rest, in milliseconds.
  */
 export const SEARCH_REST = 150;
+
+/**
+ * How many emails the command box finds.
+ */
+export const FOUND_EMAILS = 4;
 
 /**
  * Tells the time every minute, so that "17:42" becomes "Yesterday" at midnight.
@@ -76,6 +90,8 @@ export function MailPage() {
     }>();
     const search = useRef<HTMLInputElement>(null);
     const rest = useRef<number>(undefined);
+    const [palette, setPalette] = useState<string | null>(null);
+    const [found, setFound] = useState<Row[]>([]);
     const sheet = useRef<HTMLElement>(null);
     const box = useRef<HTMLElement>(null);
     const [flight, setFlight] = useState<{
@@ -139,10 +155,76 @@ export function MailPage() {
         }
     };
 
+    /**
+     * Shows or hides the sidebar. Turned on from Focus, it goes to Split.
+     */
     const changeSidebar = (on: boolean) =>
-        move(() => preferences.setSidebar(on), { move: "side" });
+        move(
+            () => {
+                preferences.setSidebar(on);
+                if (on && view === "focus") preferences.setView("split");
+            },
+            { move: "side" },
+        );
 
     const go = (to: Place) => move(() => mail.go(to), { move: "swap" });
+
+    // The emails the command box finds, once the typing rests
+    const typed = palette?.trim() ?? "";
+    useEffect(() => {
+        if (typed.length < 2) return;
+        let wanted = true;
+        const timer = window.setTimeout(
+            () =>
+                api
+                    .conversations({ q: typed, offset: 0, limit: FOUND_EMAILS })
+                    .then(
+                        (page) => wanted && setFound(page.conversations),
+                        () => wanted && setFound([]),
+                    ),
+            SEARCH_REST,
+        );
+        return () => {
+            wanted = false;
+            window.clearTimeout(timer);
+        };
+    }, [typed]);
+
+    /**
+     * Does what a command of the command box stands for, once it is closed.
+     */
+    const command = (id: CommandId) => {
+        setPalette(null);
+        if (id.startsWith("folder:")) {
+            setQuery("");
+            return go({ folder: id.slice(7) as Place["folder"], query: "" });
+        }
+        const commands: Record<string, () => void> = {
+            list: () => changeView("list"),
+            split: () => changeView("split"),
+            focus: () => changeView("focus"),
+            sidebar: () => !narrow && changeSidebar(!sided),
+            compose: () => compose(),
+            reply: () => respond("reply"),
+            all: () => respond("all"),
+            forward: () => respond("forward"),
+            archive: () => leave(() => mail.archive()),
+            later: () => leave(() => mail.later()),
+            star: () => mail.toggleStar(),
+            raw: () => showRaw(),
+            theme: preferences.toggleTheme,
+            signOut,
+        };
+        commands[id]();
+    };
+
+    /**
+     * Goes to a place, a folder or a type, leaving the search.
+     */
+    const goTo = (folder: Place["folder"], kind?: Kind) => {
+        setQuery("");
+        go({ folder, kind, query: "" });
+    };
 
     const compose: typeof drafting.compose = (fields) =>
         move(() => drafting.compose(fields), { move: "comp" });
@@ -278,7 +360,8 @@ export function MailPage() {
         "1": () => changeView("list"),
         "2": () => changeView("split"),
         "3": () => changeView("focus"),
-        "/": () => search.current?.focus(),
+        "/": () => (sided ? search.current?.focus() : setPalette("")),
+        "Mod+k": () => setPalette(""),
         c: () => compose(),
         r: () => respond("reply"),
         a: () => respond("all"),
@@ -288,6 +371,7 @@ export function MailPage() {
                 event.target instanceof HTMLElement ? event.target : null;
             if (raw) return setRaw(undefined);
             if (preview) return setPreview(undefined);
+            if (palette !== null) return setPalette(null);
             // The reply being written folds, keeping its text
             if (
                 draft?.inline &&
@@ -346,10 +430,20 @@ export function MailPage() {
                     narrow={narrow}
                     query={query}
                     searchRef={search}
+                    folder={place.folder}
+                    kind={place.kind}
+                    counts={counts}
+                    dark={shownTheme() === "dark"}
                     onSidebar={() => changeSidebar(!sided)}
                     onView={changeView}
                     onSearch={searchFor}
                     onClearSearch={() => searchFor("")}
+                    onFolder={(folder) => goTo(folder)}
+                    onKind={(kind) => goTo("inbox", kind)}
+                    onTheme={preferences.toggleTheme}
+                    onSignOut={signOut}
+                    onCommands={() => setPalette("")}
+                    onCompose={() => compose()}
                 />
             }
             sidebar={
@@ -360,14 +454,8 @@ export function MailPage() {
                     counts={counts}
                     dark={shownTheme() === "dark"}
                     onCompose={() => compose()}
-                    onFolder={(folder) => {
-                        setQuery("");
-                        go({ folder, query: "" });
-                    }}
-                    onKind={(kind) => {
-                        setQuery("");
-                        go({ folder: "inbox", kind, query: "" });
-                    }}
+                    onFolder={(folder) => goTo(folder)}
+                    onKind={(kind) => goTo("inbox", kind)}
                     onTheme={preferences.toggleTheme}
                     onSignOut={signOut}
                 />
@@ -479,6 +567,18 @@ export function MailPage() {
                     ready && empty
                 )
             }
+            hints={
+                view === "focus" && (
+                    <HintBar
+                        label={messages.mail.hints.label}
+                        hints={
+                            open
+                                ? messages.mail.hints.reading
+                                : messages.mail.hints.choosing
+                        }
+                    />
+                )
+            }
             toast={
                 toast && (
                     <Toast
@@ -518,6 +618,25 @@ export function MailPage() {
                             onSend={sendDraft}
                             onAttach={drafting.attach}
                             onDetach={drafting.detach}
+                        />
+                    )}
+                    {palette !== null && (
+                        <CommandBox
+                            query={palette}
+                            commands={matching(commandsOf(), palette)}
+                            emails={typed.length > 1 ? found : []}
+                            onQuery={setPalette}
+                            onCommand={command}
+                            onEmail={(thread) => {
+                                setPalette(null);
+                                openFrom(thread);
+                            }}
+                            onSearch={(text) => {
+                                setPalette(null);
+                                setQuery(text);
+                                go({ folder: place.folder, query: text });
+                            }}
+                            onClose={() => setPalette(null)}
                         />
                     )}
                     {flight?.recalled === drafting.recalled && (

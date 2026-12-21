@@ -923,7 +923,9 @@ describe("MailPage", () => {
         await opened();
 
         press("b");
-        expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+        expect(
+            screen.queryByRole("navigation", { name: "Folders" }),
+        ).not.toBeInTheDocument();
 
         fireEvent.click(
             screen.getByRole("button", { name: "Show the sidebar" }),
@@ -964,6 +966,321 @@ describe("MailPage", () => {
         fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
 
         expect(await screen.findByText("signedOut")).toBeInTheDocument();
+    });
+
+    it("opens the command box with Ctrl or Cmd and K, even while typing, and closes it with Esc", async () => {
+        server();
+        await opened();
+        const dialog = () =>
+            screen.queryByRole("dialog", { name: "Search and commands" });
+
+        fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+        expect(dialog()).toBeInTheDocument();
+        fireEvent.keyDown(
+            screen.getByRole("combobox", { name: "Search and commands" }),
+            { key: "Escape" },
+        );
+        expect(dialog()).toBeNull();
+
+        fireEvent.keyDown(screen.getByRole("searchbox"), {
+            key: "k",
+            metaKey: true,
+        });
+        expect(dialog()).toBeInTheDocument();
+        press("Escape");
+        expect(dialog()).toBeNull();
+    });
+
+    it.each([
+        [
+            "View as focus",
+            () =>
+                expect(document.querySelector("[data-view]")).toHaveAttribute(
+                    "data-view",
+                    "focus",
+                ),
+        ],
+        [
+            "Show or hide the sidebar",
+            () =>
+                expect(
+                    screen.queryByRole("navigation", { name: "Folders" }),
+                ).toBeNull(),
+        ],
+        [
+            "Compose a new message",
+            () =>
+                expect(
+                    screen.getByRole("region", { name: "New message" }),
+                ).toBeInTheDocument(),
+        ],
+        [
+            "Forward",
+            () =>
+                expect(
+                    screen.getByRole("textbox", { name: "Forward" }),
+                ).toBeInTheDocument(),
+        ],
+        [
+            "View raw message",
+            () =>
+                expect(
+                    screen.getByRole("dialog", { name: "Raw message" }),
+                ).toBeInTheDocument(),
+        ],
+        [
+            "Switch between light and dark",
+            () => expect(document.documentElement).toHaveClass("dark"),
+        ],
+    ])("does %s from the command box", async (label, check) => {
+        server();
+        await opened();
+
+        fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+        const field = screen.getByRole("combobox", {
+            name: "Search and commands",
+        });
+        fireEvent.change(field, { target: { value: label } });
+        fireEvent.keyDown(field, { key: "Enter" });
+
+        expect(
+            screen.queryByRole("dialog", { name: "Search and commands" }),
+        ).toBeNull();
+        check();
+    });
+
+    it.each([
+        ["Archive", "archive"],
+        ["Read later", "later"],
+    ])(
+        "moves the conversation with %s from the command box",
+        async (label, folder) => {
+            const requests = server();
+            await opened();
+
+            fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+            const field = screen.getByRole("combobox", {
+                name: "Search and commands",
+            });
+            fireEvent.change(field, { target: { value: label } });
+            fireEvent.keyDown(field, { key: "Enter" });
+
+            await waitFor(() =>
+                expect(
+                    requests.find((request) => request.method === "PATCH")
+                        ?.body,
+                ).toMatchObject({ folder }),
+            );
+        },
+    );
+
+    it("stars, answers and goes to a folder from the command box, and signs out", async () => {
+        server();
+        await opened();
+        const run = (label: string) => {
+            fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+            const field = screen.getByRole("combobox", {
+                name: "Search and commands",
+            });
+            fireEvent.change(field, { target: { value: label } });
+            fireEvent.keyDown(field, { key: "Enter" });
+        };
+
+        run("Star");
+        await waitFor(() =>
+            expect(
+                within(screen.getByRole("toolbar")).getByRole("button", {
+                    name: "Star",
+                }),
+            ).toHaveAttribute("aria-pressed", "true"),
+        );
+
+        run("Reply all");
+        expect(
+            screen.getByRole("textbox", { name: "Reply" }),
+        ).toBeInTheDocument();
+        press("Escape");
+        run("Reply");
+        expect(
+            screen.getByRole("textbox", { name: "Reply" }),
+        ).toBeInTheDocument();
+
+        run("View as list");
+        expect(document.querySelector("[data-view]")).toHaveAttribute(
+            "data-view",
+            "list",
+        );
+        run("View as split");
+        expect(document.querySelector("[data-view]")).toHaveAttribute(
+            "data-view",
+            "split",
+        );
+
+        run("Go to Archive");
+        await waitFor(() => expect(document.title).toBe("Archive · Mailsis"));
+
+        run("Sign out");
+        expect(await screen.findByText("signedOut")).toBeInTheDocument();
+    });
+
+    it("finds emails from the command box, opening one, or showing every one", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const requests = server({
+            "GET /api/conversations": (_, url) =>
+                url.searchParams.get("q") === "lisbon"
+                    ? [
+                          200,
+                          page([
+                              conversation(
+                                  "contract",
+                                  {},
+                                  { subject: VIEWS.contract },
+                              ),
+                          ]),
+                      ]
+                    : [200, page(INBOX)],
+        });
+        await opened();
+        const search = (text: string) => {
+            fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+            fireEvent.change(
+                screen.getByRole("combobox", { name: "Search and commands" }),
+                { target: { value: text } },
+            );
+            act(() => vi.advanceTimersByTime(SEARCH_REST));
+        };
+
+        search("lisbon");
+        fireEvent.click(
+            await screen.findByRole("option", { name: /Can you look/ }),
+        );
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+
+        search("lisbon");
+        fireEvent.click(
+            await screen.findByRole("option", { name: /Show every email/ }),
+        );
+        await waitFor(() =>
+            expect(
+                requests.some((request) =>
+                    request.path.startsWith(
+                        "/api/conversations?q=lisbon&offset=0&limit=100",
+                    ),
+                ),
+            ).toBe(true),
+        );
+        expect(
+            requests.filter((request) => request.path.includes("limit=4")),
+        ).toHaveLength(2);
+    });
+
+    it("finds no emails with a single letter, nor keeps those of a search that failed", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const requests = server({
+            "GET /api/conversations": (_, url) =>
+                url.searchParams.get("q")
+                    ? [500, { error: "internal" }]
+                    : [200, page(INBOX)],
+        });
+        await opened();
+        fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+        const field = screen.getByRole("combobox", {
+            name: "Search and commands",
+        });
+
+        fireEvent.change(field, { target: { value: "m" } });
+        act(() => vi.advanceTimersByTime(SEARCH_REST));
+        fireEvent.change(field, { target: { value: "menu" } });
+        act(() => vi.advanceTimersByTime(SEARCH_REST));
+
+        await waitFor(() =>
+            expect(
+                requests.filter((request) => request.path.includes("limit=4")),
+            ).toHaveLength(1),
+        );
+        expect(screen.queryByRole("option", { name: /Show every/ })).toBeNull();
+    });
+
+    it("without the sidebar, opens the command box from Search and with /, and composes", async () => {
+        server();
+        await opened();
+        press("b");
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Search and commands" }),
+        );
+        expect(
+            screen.getByRole("dialog", { name: "Search and commands" }),
+        ).toBeInTheDocument();
+        press("Escape");
+
+        press("/");
+        expect(
+            screen.getByRole("dialog", { name: "Search and commands" }),
+        ).toBeInTheDocument();
+        press("Escape");
+
+        fireEvent.click(screen.getByRole("button", { name: "Compose" }));
+        expect(
+            screen.getByRole("region", { name: "New message" }),
+        ).toBeInTheDocument();
+    });
+
+    it("without the sidebar, goes to a folder from the balloon and to a type from the tabs", async () => {
+        const requests = server();
+        await opened();
+        press("b");
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Folders, now in Inbox" }),
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Sent" }));
+        await waitFor(() => expect(document.title).toBe("Sent · Mailsis"));
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Folders, now in Sent" }),
+        );
+        fireEvent.click(screen.getByRole("button", { name: /^Inbox/ }));
+        fireEvent.click(await screen.findByRole("button", { name: "Alerts" }));
+        await waitFor(() =>
+            expect(
+                requests.some((request) =>
+                    request.path.includes("kind=alerts"),
+                ),
+            ).toBe(true),
+        );
+    });
+
+    it("tells the keys along the bottom in Focus, choosing and reading", async () => {
+        server();
+        await opened();
+
+        press("3");
+        expect(screen.getByLabelText("Keys")).toHaveTextContent("Enteropen");
+
+        press("Enter");
+        await waitFor(() =>
+            expect(screen.getByLabelText("Keys")).toHaveTextContent("Esclist"),
+        );
+
+        press("1");
+        expect(screen.queryByLabelText("Keys")).toBeNull();
+    });
+
+    it("goes to Split when the sidebar is turned on from Focus", async () => {
+        server();
+        await opened();
+
+        press("3");
+        press("b");
+
+        expect(document.querySelector("[data-view]")).toHaveAttribute(
+            "data-view",
+            "split",
+        );
+        expect(
+            screen.getByRole("navigation", { name: "Folders" }),
+        ).toBeInTheDocument();
     });
 
     it("searches as the user types, once the typing rests", async () => {

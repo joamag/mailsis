@@ -85,7 +85,13 @@ export function MessageToolbar({
                     />
                 </>
             )}
-            <TextButton label={words.reply} icon="reply" onClick={onReply} />
+            <span className={styles.reply}>
+                <TextButton
+                    label={words.reply}
+                    icon="reply"
+                    onClick={onReply}
+                />
+            </span>
         </div>
     );
 }

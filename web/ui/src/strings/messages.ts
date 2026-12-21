@@ -116,6 +116,37 @@ export const messages = {
         unreadCount: (count: number) => `${count.toLocaleString("en")} unread`,
         all: "All",
         folderLabel: "Folders",
+        folderMenu: (folder: string) => `Folders, now in ${folder}`,
+        emailsWith: (query: string) => `Emails with "${query}"`,
+        clearSearch: "Clear search",
+        commandsLabel: "Search and commands",
+        find: "Search",
+        commandsKey: "Ctrl K",
+        /**
+         * The keys shown along the bottom in Focus, reading an email or
+         * choosing one.
+         */
+        hints: {
+            label: "Keys",
+            reading: [
+                ["J", "next"],
+                ["K", "previous"],
+                ["R", "reply"],
+                ["E", "archive"],
+                ["Esc", "list"],
+                ["1", "list view"],
+                ["2", "split view"],
+            ] as const,
+            choosing: [
+                ["J", "down"],
+                ["K", "up"],
+                ["Enter", "open"],
+                ["E", "archive"],
+                ["C", "compose"],
+                ["1", "list view"],
+                ["2", "split view"],
+            ] as const,
+        },
         /**
          * When an email was written, as the list shows it: "17:42" today,
          * "Yesterday", or "18 Dec", with the year when it isn't this one.
@@ -318,5 +349,27 @@ export const messages = {
             return `Next try in ${wait}, until ${date.getDate()} ${MONTHS[date.getMonth()]}.`;
         },
         editAgain: "Edit and send again",
+    },
+    commands: {
+        placeholder: "Search mail, or type a command",
+        label: "Search and commands",
+        results: "Commands and emails",
+        list: "View as list",
+        split: "View as split",
+        focus: "View as focus",
+        sidebar: "Show or hide the sidebar",
+        compose: "Compose a new message",
+        reply: "Reply",
+        all: "Reply all",
+        forward: "Forward",
+        archive: "Archive",
+        later: "Read later",
+        star: "Star",
+        raw: "View raw message",
+        folder: (folder: string) => `Go to ${folder}`,
+        theme: "Switch between light and dark",
+        signOut: "Sign out",
+        everything: (query: string) => `Show every email with "${query}"`,
+        nothing: 'Nothing found. Try "archive" or a name.',
     },
 };

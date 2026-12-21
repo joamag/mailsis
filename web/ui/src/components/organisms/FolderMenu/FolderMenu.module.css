@@ -1,0 +1,70 @@
+.fold {
+    position: relative;
+    flex: none;
+}
+
+.button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 5px 8px 5px 4px;
+    border-radius: 12px;
+    font-size: 18px;
+    transition: background var(--quick) var(--ease);
+}
+
+.button b {
+    font-weight: 650;
+}
+
+.button:hover {
+    background: var(--hover);
+}
+
+.button > svg {
+    width: 17px;
+    color: var(--text-quiet);
+}
+
+.mark {
+    display: block;
+    width: 35px;
+}
+
+.menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 30;
+    width: 236px;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--bg);
+    box-shadow: 0 18px 60px var(--shade);
+    transform-origin: 20px 0;
+    animation: grow 0.16s var(--ease);
+}
+
+.menu hr {
+    margin: 8px 4px;
+    border: 0;
+    border-top: 1px solid var(--line);
+}
+
+@keyframes grow {
+    from {
+        opacity: 0;
+        transform: scale(0.95);
+    }
+}
+
+@media (max-width: 820px) {
+    .button {
+        font-size: 16px;
+    }
+
+    .mark {
+        width: 30px;
+    }
+}

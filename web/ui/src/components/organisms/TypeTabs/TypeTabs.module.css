@@ -1,0 +1,55 @@
+.tabs {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 1px;
+    min-width: 0;
+    padding-left: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.tab {
+    flex: none;
+    padding: 8px 11px;
+    border-radius: 10px;
+    color: var(--text-quiet);
+    font-weight: 500;
+    transition: background var(--quick) var(--ease);
+}
+
+.tab:hover {
+    background: var(--hover);
+}
+
+.tab[aria-current="true"] {
+    color: var(--text);
+    font-weight: 650;
+}
+
+.tab b {
+    margin-left: 6px;
+    color: var(--link);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.chip {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding-left: 14px;
+    border-radius: 12px;
+    background: var(--selected);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+/* On phones, the tabs scroll sideways under the header. */
+@media (max-width: 820px) {
+    .tabs {
+        flex-basis: 100%;
+        order: 9;
+        padding: 0;
+    }
+}

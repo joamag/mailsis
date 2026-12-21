@@ -27,6 +27,10 @@ type Props = {
     mailKey?: string | null;
     listLabel: string;
     readingLabel: string;
+    /**
+     * The keys along the bottom, in Focus.
+     */
+    hints?: ReactNode;
     toast?: ReactNode;
     overlays?: ReactNode;
 };
@@ -48,6 +52,7 @@ export function MailTemplate({
     mailKey,
     listLabel,
     readingLabel,
+    hints,
     toast,
     overlays,
 }: Props) {
@@ -92,6 +97,7 @@ export function MailTemplate({
                     </article>
                 </main>
             </div>
+            {hints}
             {toast}
             {overlays}
         </div>

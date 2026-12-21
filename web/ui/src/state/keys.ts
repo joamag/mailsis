@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 /**
- * What each key does, by the key as the browser names it.
+ * What each key does, by the key as the browser names it, or by `Mod+`
+ * and the key for Ctrl or Cmd with it, such as `Mod+k`.
  */
 export type Keys = Record<string, (event: KeyboardEvent) => void>;
 
@@ -16,8 +17,8 @@ export const typing = (target: EventTarget | null) =>
 
 /**
  * Listens to the keys of the whole page while mounted. Single keys do
- * nothing while typing in a field, and Enter does nothing on a button,
- * which it presses already.
+ * nothing while typing in a field, Ctrl or Cmd with a key do it there too,
+ * and Enter does nothing on a button, which it presses already.
  */
 export function useKeys(keys: Keys) {
     const latest = useRef(keys);
@@ -30,10 +31,15 @@ export function useKeys(keys: Keys) {
 
     useEffect(() => {
         const press = (event: KeyboardEvent) => {
-            const action = latest.current[event.key];
+            const chord = event.ctrlKey || event.metaKey;
+            const name = chord ? `Mod+${event.key.toLowerCase()}` : event.key;
+            const action = latest.current[name];
             if (!action || event.defaultPrevented) return;
-            const modified = event.ctrlKey || event.metaKey || event.altKey;
-            if (event.key !== "Escape" && (typing(event.target) || modified))
+            if (
+                !chord &&
+                event.key !== "Escape" &&
+                (typing(event.target) || event.altKey)
+            )
                 return;
             if (
                 event.key === "Enter" &&

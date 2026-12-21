@@ -45,10 +45,19 @@ const meta = {
                 sided
                 narrow={false}
                 query=""
+                folder="inbox"
+                counts={{ folders: { inbox: 1 }, kinds: { people: 1 } }}
+                dark={false}
                 onSidebar={() => {}}
                 onView={() => {}}
                 onSearch={() => {}}
                 onClearSearch={() => {}}
+                onFolder={() => {}}
+                onKind={() => {}}
+                onTheme={() => {}}
+                onSignOut={() => {}}
+                onCommands={() => {}}
+                onCompose={() => {}}
             />
         ),
         sidebar: (
