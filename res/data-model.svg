@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 680" width="1120" height="680" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" role="img" aria-label="The tables of the database, each with the module that reads and writes it, and how the records of the web server point to the email in the index">
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#FF6C2E"/></marker></defs>
+  <rect width="1120" height="680" rx="12" fill="#2C1510"/>
+  <rect x="36" y="36" width="264" height="520" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="54" y="66" fill="#FFEFE4" font-size="17" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">messages</text>
+  <text x="54" y="87" fill="#D2AC9A" font-size="13.5" text-anchor="start">Mailbox, in mailsis-utils</text>
+  <path d="M36 98H300" fill="none" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="54" y="120" fill="#FF6C2E" font-size="14" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">account</text>
+  <text x="54" y="142" fill="#FF6C2E" font-size="14" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">id</text>
+  <text x="54" y="164" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">folder</text>
+  <text x="54" y="186" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">seen</text>
+  <text x="54" y="208" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">starred</text>
+  <text x="54" y="230" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">message_date</text>
+  <text x="54" y="252" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">from_name</text>
+  <text x="54" y="274" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">from_address</text>
+  <text x="54" y="296" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">to_list</text>
+  <text x="54" y="318" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">cc_list</text>
+  <text x="54" y="340" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">subject</text>
+  <text x="54" y="362" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">preview</text>
+  <text x="54" y="384" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">size</text>
+  <text x="54" y="406" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">files</text>
+  <text x="54" y="428" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">message_id</text>
+  <text x="54" y="450" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">thread</text>
+  <text x="54" y="472" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">kind</text>
+  <text x="54" y="494" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">automatic</text>
+  <text x="54" y="516" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">search_text</text>
+  <text x="54" y="542" fill="#D2AC9A" font-size="13.5" text-anchor="start" font-style="italic">and 6 indexes</text>
+  <rect x="336" y="36" width="232" height="142" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="354" y="66" fill="#FFEFE4" font-size="17" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">profiles</text>
+  <text x="354" y="87" fill="#D2AC9A" font-size="13.5" text-anchor="start">data/profiles</text>
+  <path d="M336 98H568" fill="none" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="354" y="120" fill="#FF6C2E" font-size="14" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">address</text>
+  <text x="354" y="142" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">name</text>
+  <text x="354" y="164" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">created</text>
+  <rect x="594" y="36" width="232" height="212" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="612" y="66" fill="#FFEFE4" font-size="17" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">sessions</text>
+  <text x="612" y="87" fill="#D2AC9A" font-size="13.5" text-anchor="start">data/sessions</text>
+  <path d="M594 98H826" fill="none" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="612" y="120" fill="#FF6C2E" font-size="14" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">token</text>
+  <text x="612" y="142" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">address</text>
+  <text x="612" y="164" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">csrf</text>
+  <text x="612" y="186" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">created</text>
+  <text x="612" y="208" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">expires</text>
+  <text x="612" y="234" fill="#D2AC9A" font-size="13.5" text-anchor="start" font-style="italic">the digest of the token</text>
+  <rect x="852" y="36" width="232" height="168" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="870" y="66" fill="#FFEFE4" font-size="17" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">drafts</text>
+  <text x="870" y="87" fill="#D2AC9A" font-size="13.5" text-anchor="start">data/drafts</text>
+  <path d="M852 98H1084" fill="none" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="870" y="120" fill="#FF6C2E" font-size="14" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">account</text>
+  <text x="870" y="142" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">data</text>
+  <text x="870" y="164" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">updated</text>
+  <text x="870" y="190" fill="#D2AC9A" font-size="13.5" text-anchor="start" font-style="italic">one for each user</text>
+  <rect x="336" y="316" width="232" height="234" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="354" y="346" fill="#FFEFE4" font-size="17" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">uploads</text>
+  <text x="354" y="367" fill="#D2AC9A" font-size="13.5" text-anchor="start">data/uploads</text>
+  <path d="M336 378H568" fill="none" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="354" y="400" fill="#FF6C2E" font-size="14" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">id</text>
+  <text x="354" y="422" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">account</text>
+  <text x="354" y="444" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">name</text>
+  <text x="354" y="466" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">content_type</text>
+  <text x="354" y="488" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">size</text>
+  <text x="354" y="510" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">created</text>
+  <text x="354" y="536" fill="#D2AC9A" font-size="13.5" text-anchor="start" font-style="italic">the file in .uploads</text>
+  <rect x="594" y="316" width="232" height="234" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="612" y="346" fill="#FFEFE4" font-size="17" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">outbox</text>
+  <text x="612" y="367" fill="#D2AC9A" font-size="13.5" text-anchor="start">data/outbox</text>
+  <path d="M594 378H826" fill="none" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="612" y="400" fill="#FF6C2E" font-size="14" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">id</text>
+  <text x="612" y="422" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">account</text>
+  <text x="612" y="444" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">recipients</text>
+  <text x="612" y="466" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">send_at</text>
+  <text x="612" y="488" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">state</text>
+  <text x="612" y="510" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">created</text>
+  <text x="612" y="536" fill="#D2AC9A" font-size="13.5" text-anchor="start" font-style="italic">the email in .outbox</text>
+  <rect x="852" y="316" width="232" height="340" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="870" y="346" fill="#FFEFE4" font-size="17" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">deliveries</text>
+  <text x="870" y="367" fill="#D2AC9A" font-size="13.5" text-anchor="start">data/deliveries</text>
+  <path d="M852 378H1084" fill="none" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="870" y="400" fill="#FF6C2E" font-size="14" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">id</text>
+  <text x="870" y="422" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">account</text>
+  <text x="870" y="444" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">message</text>
+  <text x="870" y="466" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">recipient</text>
+  <text x="870" y="488" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">state</text>
+  <text x="870" y="510" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">attempts</text>
+  <text x="870" y="532" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">next_try</text>
+  <text x="870" y="554" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">reason</text>
+  <text x="870" y="576" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">host</text>
+  <text x="870" y="598" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">encrypted</text>
+  <text x="870" y="620" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">created</text>
+  <text x="870" y="642" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">updated</text>
+  <path d="M968 316V268H304" fill="none" stroke="#FF6C2E" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+  <text x="320" y="260" fill="#D2AC9A" font-size="14" text-anchor="start">the email each delivery is for</text>
+  <path d="M710 316V292H304" fill="none" stroke="#FF6C2E" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="320" y="309" fill="#D2AC9A" font-size="14" text-anchor="start">the id its copy in Sent keeps</text>
+  <text x="36" y="600" fill="#D2AC9A" font-size="14.5" text-anchor="start">Every row belongs to an account, the address a user signs in with.</text>
+  <text x="36" y="624" fill="#D2AC9A" font-size="14.5" text-anchor="start">Keys are in orange. Timestamps are in milliseconds, flags are 0 or 1.</text>
+</svg>

@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 844" width="1120" height="844" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" role="img" aria-label="How a user signs in to the web interface, and how every later request is checked">
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#FF6C2E"/></marker></defs>
+  <rect width="1120" height="844" rx="12" fill="#2C1510"/>
+  <path d="M140.8 100V820" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="45" y="36" width="191.6" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="140.8" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Browser</text>
+  <text x="140.8" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">the interface</text>
+  <path d="M350.4 100V820" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="254.6" y="36" width="191.6" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="350.4" y="74" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">actions/session</text>
+  <path d="M560 100V820" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="464.2" y="36" width="191.6" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="560" y="74" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">services/auth</text>
+  <path d="M769.6 100V820" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="673.8" y="36" width="191.6" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="769.6" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Auth engine</text>
+  <text x="769.6" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">passwords/</text>
+  <path d="M979.2 100V820" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="883.4" y="36" width="191.6" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="979.2" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">data/</text>
+  <text x="979.2" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">sessions, profiles</text>
+  <path d="M151.8 134H346.4" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="145.35" y="105" width="200.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="245.6" y="118" fill="#FFEFE4" font-size="14.5" text-anchor="middle">POST /api/session, as JSON</text>
+  <circle cx="140.8" cy="134" r="11" fill="#FF6C2E"/>
+  <text x="140.8" y="138.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">1</text>
+  <path d="M361.4 180H556" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="325.95" y="151" width="258.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="455.2" y="164" fill="#FFEFE4" font-size="14.5" text-anchor="middle">sign_in(address, password, client)</text>
+  <circle cx="350.4" cy="180" r="11" fill="#FF6C2E"/>
+  <text x="350.4" y="184.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">2</text>
+  <rect x="372.38" y="210" width="391.25" height="32" rx="8" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <circle cx="372.38" cy="226" r="11" fill="#FF6C2E"/>
+  <text x="372.38" y="230.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">3</text>
+  <text x="568" y="231" fill="#D2AC9A" font-size="14.5" text-anchor="middle">checks the address, the password and the throttle</text>
+  <path d="M571 272H765.6" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="615.3" y="243" width="99" height="16" rx="4" fill="#2C1510"/>
+  <text x="664.8" y="256" fill="#FFEFE4" font-size="14.5" text-anchor="middle">authenticate</text>
+  <circle cx="560" cy="272" r="11" fill="#FF6C2E"/>
+  <text x="560" y="276.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">4</text>
+  <path d="M758.6 318H564" fill="none" stroke="#FF6C2E" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="571.8" y="289" width="186" height="16" rx="4" fill="#2C1510"/>
+  <text x="664.8" y="302" fill="#D2AC9A" font-size="14.5" text-anchor="middle">ok, or a failure counted</text>
+  <circle cx="769.6" cy="318" r="11" fill="#FF6C2E"/>
+  <text x="769.6" y="322.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">5</text>
+  <path d="M571 364H975.2" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="651.23" y="335" width="236.75" height="16" rx="4" fill="#2C1510"/>
+  <text x="769.6" y="348" fill="#FFEFE4" font-size="14.5" text-anchor="middle">keeps the digest of a new token</text>
+  <circle cx="560" cy="364" r="11" fill="#FF6C2E"/>
+  <text x="560" y="368.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">6</text>
+  <path d="M571 410H975.2" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="625.85" y="381" width="287.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="769.6" y="394" fill="#FFEFE4" font-size="14.5" text-anchor="middle">finds the name, or creates the profile</text>
+  <circle cx="560" cy="410" r="11" fill="#FF6C2E"/>
+  <text x="560" y="414.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">7</text>
+  <path d="M549 456H354.4" fill="none" stroke="#FF6C2E" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="354.95" y="427" width="200.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="455.2" y="440" fill="#D2AC9A" font-size="14.5" text-anchor="middle">token, CSRF token and name</text>
+  <circle cx="560" cy="456" r="11" fill="#FF6C2E"/>
+  <text x="560" y="460.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">8</text>
+  <path d="M339.4 502H144.8" fill="none" stroke="#FF6C2E" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="123.6" y="473" width="244" height="16" rx="4" fill="#2C1510"/>
+  <text x="245.6" y="486" fill="#D2AC9A" font-size="14.5" text-anchor="middle">HttpOnly, SameSite=Strict cookie</text>
+  <circle cx="350.4" cy="502" r="11" fill="#FF6C2E"/>
+  <text x="350.4" y="506.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">9</text>
+  <path d="M48 548H1072" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="6 6"/>
+  <rect x="476.84" y="534" width="166.32" height="28" rx="14" fill="#2C1510" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="560" y="553" fill="#D2AC9A" font-size="14" text-anchor="middle">every later request</text>
+  <path d="M151.8 594H346.4" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="72.85" y="565" width="345.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="245.6" y="578" fill="#FFEFE4" font-size="14.5" text-anchor="middle">cookie, and the CSRF header to change anything</text>
+  <circle cx="140.8" cy="594" r="11" fill="#FF6C2E"/>
+  <text x="140.8" y="598.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">10</text>
+  <path d="M361.4 640H556" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="387.57" y="611" width="135.25" height="16" rx="4" fill="#2C1510"/>
+  <text x="455.2" y="624" fill="#FFEFE4" font-size="14.5" text-anchor="middle">session_of(token)</text>
+  <circle cx="350.4" cy="640" r="11" fill="#FF6C2E"/>
+  <text x="350.4" y="644.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">11</text>
+  <path d="M571 686H975.2" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="658.48" y="657" width="222.25" height="16" rx="4" fill="#2C1510"/>
+  <text x="769.6" y="670" fill="#FFEFE4" font-size="14.5" text-anchor="middle">finds the digest of the token</text>
+  <circle cx="560" cy="686" r="11" fill="#FF6C2E"/>
+  <text x="560" y="690.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">12</text>
+  <path d="M968.2 732H564" fill="none" stroke="#FF6C2E" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="651.23" y="703" width="236.75" height="16" rx="4" fill="#2C1510"/>
+  <text x="769.6" y="716" fill="#D2AC9A" font-size="14.5" text-anchor="middle">the session, ended when expired</text>
+  <circle cx="979.2" cy="732" r="11" fill="#FF6C2E"/>
+  <text x="979.2" y="736.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">13</text>
+  <rect x="195.4" y="762" width="326" height="32" rx="8" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <circle cx="195.4" cy="778" r="11" fill="#FF6C2E"/>
+  <text x="195.4" y="782.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">14</text>
+  <text x="358.4" y="783" fill="#D2AC9A" font-size="14.5" text-anchor="middle">compares the CSRF token in constant time</text>
+</svg>

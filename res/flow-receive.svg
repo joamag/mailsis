@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 798" width="1120" height="798" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" role="img" aria-label="How an email received over SMTP reaches the web interface at once, and a mail client over IMAP">
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#FF6C2E"/></marker></defs>
+  <rect width="1120" height="798" rx="12" fill="#2C1510"/>
+  <path d="M101.5 100V774" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="45" y="36" width="113" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="101.5" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Sender</text>
+  <text x="101.5" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">a mail server</text>
+  <path d="M232.5 100V774" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="176" y="36" width="113" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="232.5" y="74" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">SMTP server</text>
+  <path d="M363.5 100V774" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="307" y="36" width="113" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="363.5" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Routing</text>
+  <text x="363.5" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">mailsis-utils</text>
+  <path d="M494.5 100V774" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="438" y="36" width="113" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="494.5" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">mailbox/</text>
+  <text x="494.5" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">.eml files</text>
+  <path d="M625.5 100V774" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="569" y="36" width="113" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="625.5" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Mailbox</text>
+  <text x="625.5" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">the index</text>
+  <path d="M756.5 100V774" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="700" y="36" width="113" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="756.5" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Web server</text>
+  <text x="756.5" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">watcher, events</text>
+  <path d="M887.5 100V774" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="831" y="36" width="113" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="887.5" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Browser</text>
+  <text x="887.5" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">the interface</text>
+  <path d="M1018.5 100V774" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="962" y="36" width="113" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="1018.5" y="74" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">IMAP server</text>
+  <path d="M112.5 134H228.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="103" y="105" width="128" height="16" rx="4" fill="#2C1510"/>
+  <text x="167" y="118" fill="#FFEFE4" font-size="14.5" text-anchor="middle">MAIL, RCPT, DATA</text>
+  <circle cx="101.5" cy="134" r="11" fill="#FF6C2E"/>
+  <text x="101.5" y="138.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">1</text>
+  <path d="M243.5 180H359.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="241.25" y="151" width="113.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="298" y="164" fill="#FFEFE4" font-size="14.5" text-anchor="middle">each recipient</text>
+  <circle cx="232.5" cy="180" r="11" fill="#FF6C2E"/>
+  <text x="232.5" y="184.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">2</text>
+  <path d="M374.5 226H490.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="343.25" y="197" width="171.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="429" y="210" fill="#FFEFE4" font-size="14.5" text-anchor="middle">file_storage writes it</text>
+  <circle cx="363.5" cy="226" r="11" fill="#FF6C2E"/>
+  <text x="363.5" y="230.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">3</text>
+  <path d="M221.5 272H105.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="139.25" y="243" width="55.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="167" y="256" fill="#D2AC9A" font-size="14.5" text-anchor="middle">250 OK</text>
+  <circle cx="232.5" cy="272" r="11" fill="#FF6C2E"/>
+  <text x="232.5" y="276.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">4</text>
+  <path d="M505.5 318H752.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="499.88" y="289" width="251.25" height="16" rx="4" fill="#2C1510"/>
+  <text x="625.5" y="302" fill="#FFEFE4" font-size="14.5" text-anchor="middle">the watcher sees it, after 150 ms</text>
+  <circle cx="494.5" cy="318" r="11" fill="#FF6C2E"/>
+  <text x="494.5" y="322.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">5</text>
+  <path d="M745.5 364H629.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="637.88" y="335" width="106.25" height="16" rx="4" fill="#2C1510"/>
+  <text x="691" y="348" fill="#FFEFE4" font-size="14.5" text-anchor="middle">sync(account)</text>
+  <circle cx="756.5" cy="364" r="11" fill="#FF6C2E"/>
+  <text x="756.5" y="368.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">6</text>
+  <path d="M614.5 410H498.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="485.12" y="381" width="149.75" height="16" rx="4" fill="#2C1510"/>
+  <text x="560" y="394" fill="#FFEFE4" font-size="14.5" text-anchor="middle">reads the new files</text>
+  <circle cx="625.5" cy="410" r="11" fill="#FF6C2E"/>
+  <text x="625.5" y="414.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">7</text>
+  <path d="M636.5 456H752.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="623.38" y="427" width="135.25" height="16" rx="4" fill="#2C1510"/>
+  <text x="691" y="440" fill="#D2AC9A" font-size="14.5" text-anchor="middle">added and removed</text>
+  <circle cx="625.5" cy="456" r="11" fill="#FF6C2E"/>
+  <text x="625.5" y="460.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">8</text>
+  <path d="M767.5 502H883.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="739.88" y="473" width="164.25" height="16" rx="4" fill="#2C1510"/>
+  <text x="822" y="486" fill="#FFEFE4" font-size="14.5" text-anchor="middle">event: mail, over SSE</text>
+  <circle cx="756.5" cy="502" r="11" fill="#FF6C2E"/>
+  <text x="756.5" y="506.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">9</text>
+  <path d="M876.5 548H760.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="736.25" y="519" width="171.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="822" y="532" fill="#FFEFE4" font-size="14.5" text-anchor="middle">GET /api/conversations</text>
+  <circle cx="887.5" cy="548" r="11" fill="#FF6C2E"/>
+  <text x="887.5" y="552.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">10</text>
+  <path d="M745.5 594H629.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="590.75" y="565" width="200.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="691" y="578" fill="#FFEFE4" font-size="14.5" text-anchor="middle">the page, from the indexes</text>
+  <circle cx="756.5" cy="594" r="11" fill="#FF6C2E"/>
+  <text x="756.5" y="598.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">11</text>
+  <path d="M767.5 640H883.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="729" y="611" width="186" height="16" rx="4" fill="#2C1510"/>
+  <text x="822" y="624" fill="#D2AC9A" font-size="14.5" text-anchor="middle">the new rows, marked new</text>
+  <circle cx="756.5" cy="640" r="11" fill="#FF6C2E"/>
+  <text x="756.5" y="644.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">12</text>
+  <path d="M48 686H1072" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="6 6"/>
+  <rect x="433.16" y="672" width="253.68" height="28" rx="14" fill="#2C1510" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="560" y="691" fill="#D2AC9A" font-size="14" text-anchor="middle">at any time, from a mail client</text>
+  <path d="M1007.5 732H629.5" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="671" y="703" width="302" height="16" rx="4" fill="#2C1510"/>
+  <text x="822" y="716" fill="#FFEFE4" font-size="14.5" text-anchor="middle">SELECT syncs, FETCH reads the same index</text>
+  <circle cx="1018.5" cy="732" r="11" fill="#FF6C2E"/>
+  <text x="1018.5" y="736.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">13</text>
+</svg>

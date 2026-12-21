@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Added a web interface to read and write email in the browser - [#21](https://github.com/joamag/mailsis/issues/21)
 * Added delivery of the emails written in it to other mail servers, signed with DKIM - [#21](https://github.com/joamag/mailsis/issues/21)
 * Added folders and read and starred flags, shared by the IMAP server and the web interface - [#21](https://github.com/joamag/mailsis/issues/21)
+* Added a description of the architecture, with diagrams of how the servers fit together and how email travels through them - [#21](https://github.com/joamag/mailsis/issues/21)
 
 ### Changed
 

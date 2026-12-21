@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 700" width="1120" height="700" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" role="img" aria-label="The layers of the web interface: pages build on templates, organisms, molecules and atoms, and only pages and organisms reach the state and the API client">
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#FF6C2E"/></marker></defs>
+  <rect width="1120" height="700" rx="12" fill="#2C1510"/>
+  <rect x="36" y="36" width="640" height="84" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="58" y="68" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">App.tsx</text>
+  <text x="149.6" y="68" fill="#D2AC9A" font-size="15.5" text-anchor="start">picks the page by the session, in the providers</text>
+  <rect x="58" y="80" width="170.2" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="143.1" y="99.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">PreferencesProvider</text>
+  <rect x="236.2" y="80" width="123.4" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="297.9" y="99.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">ToastProvider</text>
+  <rect x="367.6" y="80" width="115.6" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="425.4" y="99.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">MailProvider</text>
+  <rect x="491.2" y="80" width="123.4" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="552.9" y="99.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">DraftProvider</text>
+  <path d="M356.0 120V144" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="36" y="148" width="640" height="84" rx="10" fill="#FF6C2E" stroke="#FF6C2E" stroke-width="1.5"/>
+  <text x="58" y="180" fill="#2C1510" font-size="18" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">pages/</text>
+  <text x="138.8" y="180" fill="#2C1510" font-size="15.5" text-anchor="start">put the screen together, with the state</text>
+  <rect x="58" y="192" width="84.4" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="100.2" y="211.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">MailPage</text>
+  <rect x="150.4" y="192" width="100" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="200.4" y="211.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">SignInPage</text>
+  <path d="M356.0 232V256" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="36" y="260" width="640" height="84" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="58" y="292" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">templates/</text>
+  <text x="182" y="292" fill="#D2AC9A" font-size="15.5" text-anchor="start">the layout of a screen</text>
+  <rect x="58" y="304" width="115.6" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="115.8" y="323.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">MailTemplate</text>
+  <rect x="181.6" y="304" width="131.2" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="247.2" y="323.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">SignInTemplate</text>
+  <path d="M356.0 344V368" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="36" y="372" width="640" height="84" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="58" y="404" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">organisms/</text>
+  <text x="182" y="404" fill="#D2AC9A" font-size="15.5" text-anchor="start">the parts of the screen</text>
+  <rect x="58" y="416" width="107.8" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="111.9" y="435.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">MessageList</text>
+  <rect x="173.8" y="416" width="115.6" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="231.6" y="435.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">Conversation</text>
+  <rect x="297.4" y="416" width="123.4" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="359.1" y="435.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">ComposeWindow</text>
+  <rect x="428.8" y="416" width="76.6" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="467.1" y="435.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">Sidebar</text>
+  <text x="523.4" y="436" fill="#D2AC9A" font-size="14" text-anchor="start">and 16 more</text>
+  <path d="M356.0 456V480" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="36" y="484" width="640" height="84" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="58" y="516" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">molecules/</text>
+  <text x="182" y="516" fill="#D2AC9A" font-size="15.5" text-anchor="start">groups of atoms</text>
+  <rect x="58" y="528" width="100" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="108" y="547.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">MessageRow</text>
+  <rect x="166" y="528" width="61" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="196.5" y="547.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">Field</text>
+  <rect x="235" y="528" width="107.8" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="288.9" y="547.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">SearchField</text>
+  <rect x="350.8" y="528" width="107.8" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="404.7" y="547.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">FolderEntry</text>
+  <text x="476.6" y="548" fill="#D2AC9A" font-size="14" text-anchor="start">and 4 more</text>
+  <path d="M356.0 568V592" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="36" y="596" width="640" height="84" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="58" y="628" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">atoms/</text>
+  <text x="138.8" y="628" fill="#D2AC9A" font-size="15.5" text-anchor="start">the smallest pieces</text>
+  <rect x="58" y="640" width="68.8" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="92.4" y="659.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">Avatar</text>
+  <rect x="134.8" y="640" width="68.8" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="169.2" y="659.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">Button</text>
+  <rect x="211.6" y="640" width="53.2" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="238.2" y="659.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">Icon</text>
+  <rect x="272.8" y="640" width="53.2" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="299.4" y="659.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">Chip</text>
+  <rect x="334" y="640" width="92.2" height="30" rx="8" fill="#2C1510" stroke="#7A4430" stroke-width="1.2"/>
+  <text x="380.1" y="659.68" fill="#FFEFE4" font-size="13" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">TextInput</text>
+  <text x="444.2" y="660" fill="#D2AC9A" font-size="14" text-anchor="start">and 7 more</text>
+  <rect x="744" y="148" width="300" height="196" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="894" y="205.5" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">state/</text>
+  <text x="894" y="230.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">providers: session, mail,</text>
+  <text x="894" y="253.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">draft, preferences, toasts</text>
+  <text x="894" y="276.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">reducers: mail.ts, draft.ts</text>
+  <text x="894" y="299.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">motion.ts, keys.ts and more</text>
+  <rect x="744" y="400" width="300" height="112" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="894" y="438.5" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">api/</text>
+  <text x="894" y="463.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">client.ts, every request</text>
+  <text x="894" y="486.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">to /api, and its types</text>
+  <rect x="744" y="568" width="300" height="112" rx="10" fill="#FF6C2E" stroke="#FF6C2E" stroke-width="1.5"/>
+  <text x="894" y="618" fill="#2C1510" font-size="18" font-weight="700" text-anchor="middle">Web server</text>
+  <text x="894" y="643" fill="#2C1510" font-size="15.5" text-anchor="middle">the API under /api</text>
+  <path d="M676 190H740" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <path d="M676 414H702V300H740" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <path d="M894 344V396" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <path d="M894 516V564" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <path d="M1044 624H1070V246H1048" fill="none" stroke="#FF6C2E" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+  <text x="1090" y="435" fill="#D2AC9A" font-size="14" text-anchor="middle" transform="rotate(-90 1090 435)">new mail, over /api/events</text>
+</svg>

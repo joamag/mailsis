@@ -68,6 +68,12 @@ Then open `http://127.0.0.1:8080` and sign in with one of the users of `password
 | IMAP | [mailsis-imap](https://crates.io/crates/mailsis-imap) | `127.0.0.1:1430` | `None` | `CAPABILITY`, `LOGIN`, `LIST`, `SELECT`, `EXAMINE`, `STATUS`, `CREATE`, `SEARCH`, `FETCH`, `UID FETCH`, `NOOP`, `LOGOUT` |
 | Web | `mailsis-web` | `127.0.0.1:8080` | `TLS`, optional | The interface, and its JSON API under `/api` |
 
+## Architecture
+
+<img src="https://raw.githubusercontent.com/joamag/mailsis/master/res/architecture.svg" alt="How the pieces of Mailsis fit together: the SMTP, web and IMAP servers, the routing and the mailbox they share, and the folder and database underneath" width="820" />
+
+The SMTP, IMAP and web servers share the routing, the mailbox and the users of `mailsis-utils`. Email that comes in over SMTP is stored in the mailbox folder, indexed in the database and read through IMAP or the web interface, and the emails written in the interface go out through the same routing, or to the mail servers of their domain. See [the architecture](https://github.com/joamag/mailsis/blob/master/docs/architecture.md) for how an email travels through them, and how the web server and its interface are built inside.
+
 ## How it works
 
 <img src="https://raw.githubusercontent.com/joamag/mailsis/master/res/routing.svg" alt="How Mailsis routes a message, from the SMTP server to a handler and back out through the IMAP server" width="820" />
