@@ -112,6 +112,18 @@ export const api = {
         }),
     remove: (ids: string[]) =>
         request<{ deleted: number }>("POST", "/api/messages/delete", { ids }),
+    updateConversations: (
+        threads: string[],
+        change: Change & { from?: Folder },
+    ) =>
+        request<{ ids: string[] }>("PATCH", "/api/conversations", {
+            threads,
+            ...change,
+        }),
+    removeConversations: (threads: string[]) =>
+        request<{ deleted: number }>("POST", "/api/conversations/delete", {
+            threads,
+        }),
     raw: async (id: string) => {
         const response = await fetch(rawUrl(id), {
             credentials: "same-origin",

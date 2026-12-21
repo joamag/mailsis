@@ -11,7 +11,9 @@ use axum::{
     Json,
 };
 use mail_parser::MimeHeaders;
-use mailsis_utils::{ConversationPage, ConversationQuery, Folder, MessageKind, UnreadCounts};
+use mailsis_utils::{
+    ConversationPage, ConversationQuery, Folder, MessageKind, UnreadCounts, PAGE_LIMIT,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -308,6 +310,102 @@ pub async fn delete(
     Ok(Json(json!({ "deleted": deleted })))
 }
 
+/// A change to some conversations, to the emails of each in one folder.
+#[derive(Debug, Deserialize)]
+pub struct ConversationUpdate {
+    pub threads: Vec<String>,
+    /// The folder whose emails change, every folder but the trash when absent.
+    pub from: Option<String>,
+    pub seen: Option<bool>,
+    pub starred: Option<bool>,
+    pub folder: Option<String>,
+}
+
+/// Returns the emails of some conversations in a folder, or in every folder
+/// but the trash, refusing more conversations than one page holds.
+async fn thread_ids(
+    state: &SharedState,
+    account: &str,
+    threads: &[String],
+    from: Option<&str>,
+) -> Result<Vec<String>, ApiError> {
+    if threads.len() > PAGE_LIMIT as usize {
+        return Err(ApiError::BadRequest("threads"));
+    }
+    let from = match from {
+        Some(folder) => Some(Folder::parse(folder).ok_or(ApiError::BadRequest("from"))?),
+        None => None,
+    };
+    let mut ids = Vec::new();
+    for thread in threads {
+        let entries = state
+            .mailbox
+            .conversation(account, thread, from == Some(Folder::Trash))
+            .await?;
+        ids.extend(
+            entries
+                .into_iter()
+                .filter(|entry| from.is_none_or(|from| entry.folder == from))
+                .map(|entry| entry.id),
+        );
+    }
+    Ok(ids)
+}
+
+/// Changes the read and starred flags, or the folder, of the emails of some
+/// conversations, and tells which emails changed, so that the change can be
+/// undone on those alone.
+pub async fn update_conversations(
+    State(state): State<SharedState>,
+    session: Session,
+    Json(update): Json<ConversationUpdate>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let folder = match update.folder.as_deref() {
+        Some(folder) => Some(Folder::parse(folder).ok_or(ApiError::BadRequest("folder"))?),
+        None => None,
+    };
+    let ids = thread_ids(
+        &state,
+        &session.address,
+        &update.threads,
+        update.from.as_deref(),
+    )
+    .await?;
+    if let Some(seen) = update.seen {
+        state.mailbox.set_seen(&session.address, &ids, seen).await?;
+    }
+    if let Some(starred) = update.starred {
+        state
+            .mailbox
+            .set_starred(&session.address, &ids, starred)
+            .await?;
+    }
+    if let Some(folder) = folder {
+        state
+            .mailbox
+            .move_to(&session.address, &ids, folder)
+            .await?;
+    }
+    Ok(Json(json!({ "ids": ids })))
+}
+
+/// Which conversations to delete for good.
+#[derive(Debug, Deserialize)]
+pub struct ConversationDelete {
+    pub threads: Vec<String>,
+}
+
+/// Deletes the emails of some conversations for good, those in the trash.
+pub async fn delete_conversations(
+    State(state): State<SharedState>,
+    session: Session,
+    Json(delete): Json<ConversationDelete>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ids = thread_ids(&state, &session.address, &delete.threads, Some("trash")).await?;
+    let deleted = state.mailbox.delete(&session.address, &ids).await?;
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::http::{Method, StatusCode};
@@ -359,6 +457,11 @@ mod tests {
         )
         .await;
         let (cookie, csrf) = app.sign_in(NORA, "secret").await;
+        app.state
+            .events
+            .ensure_synced(&app.state, NORA)
+            .await
+            .unwrap();
         (app, cookie, csrf)
     }
 
@@ -682,5 +785,115 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_update_conversations() {
+        let (app, cookie, csrf) = signed_in().await;
+        let headers = [("Cookie", cookie.as_str()), (CSRF_HEADER, csrf.as_str())];
+
+        // Every email of the conversation is read, and the ones in the inbox archived
+        app.state
+            .mailbox
+            .move_to(NORA, &["menu-1".to_string()], Folder::Later)
+            .await
+            .unwrap();
+        let (status, _, body) = app
+            .request(
+                Method::PATCH,
+                "/api/conversations",
+                &headers,
+                Some(json!({ "threads": ["menu-1@northpier.example"], "from": "inbox", "seen": true, "folder": "archive" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "{\"ids\":[\"menu-2\"]}");
+        let first = app
+            .state
+            .mailbox
+            .entry(NORA, "menu-1")
+            .await
+            .unwrap()
+            .unwrap();
+        let second = app
+            .state
+            .mailbox
+            .entry(NORA, "menu-2")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.folder, Folder::Later);
+        assert!(!first.seen);
+        assert_eq!(second.folder, Folder::Archive);
+        assert!(second.seen);
+
+        // Without a folder, every email but the trashed ones changes
+        let (_, _, body) = app
+            .request(
+                Method::PATCH,
+                "/api/conversations",
+                &headers,
+                Some(json!({ "threads": ["menu-1@northpier.example", "ravi-secret"], "starred": true })),
+            )
+            .await;
+        assert_eq!(body, "{\"ids\":[\"menu-1\",\"menu-2\"]}");
+        assert!(
+            app.state
+                .mailbox
+                .entry(NORA, "menu-1")
+                .await
+                .unwrap()
+                .unwrap()
+                .starred
+        );
+
+        for (body, code) in [
+            (json!({ "threads": ["x"], "from": "spam" }), "from"),
+            (json!({ "threads": ["x"], "folder": "spam" }), "folder"),
+            (json!({ "threads": vec!["x"; 201] }), "threads"),
+        ] {
+            let (status, _, response) = app
+                .request(Method::PATCH, "/api/conversations", &headers, Some(body))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(response, format!("{{\"error\":\"{code}\"}}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_delete_conversations() {
+        let (app, cookie, csrf) = signed_in().await;
+        let headers = [("Cookie", cookie.as_str()), (CSRF_HEADER, csrf.as_str())];
+        app.state
+            .mailbox
+            .move_to(NORA, &["menu-2".to_string()], Folder::Trash)
+            .await
+            .unwrap();
+
+        // Only the emails of the conversation in the trash are deleted
+        let (status, _, body) = app
+            .request(
+                Method::POST,
+                "/api/conversations/delete",
+                &headers,
+                Some(json!({ "threads": ["menu-1@northpier.example"] })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "{\"deleted\":1}");
+        assert!(app
+            .state
+            .mailbox
+            .entry(NORA, "menu-2")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(app
+            .state
+            .mailbox
+            .entry(NORA, "menu-1")
+            .await
+            .unwrap()
+            .is_some());
     }
 }

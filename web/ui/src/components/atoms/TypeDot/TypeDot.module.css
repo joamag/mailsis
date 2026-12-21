@@ -1,0 +1,23 @@
+.dot {
+    flex: none;
+    width: 11px;
+    height: 11px;
+    margin: 0 4.5px;
+    border-radius: 4px;
+}
+
+.people {
+    background: var(--type-people);
+}
+
+.receipts {
+    background: var(--type-receipts);
+}
+
+.alerts {
+    background: var(--type-alerts);
+}
+
+.reading {
+    background: var(--type-reading);
+}

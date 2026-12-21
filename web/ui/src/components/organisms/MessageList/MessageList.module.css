@@ -1,0 +1,49 @@
+.list {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.list:focus {
+    outline: none;
+}
+
+.track {
+    position: relative;
+    flex: none;
+}
+
+.place {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+}
+
+.focus .place {
+    border-radius: 14px;
+}
+
+/* The highlight of the chosen row is one element that moves from row to row. */
+.highlight {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    background: var(--selected);
+    transition: transform var(--highlight) cubic-bezier(0.3, 1.3, 0.5, 1);
+}
+
+.focus .highlight {
+    border-radius: 14px;
+}
+
+/* What an empty list says, in Split. */
+.none {
+    padding: 14px 36px;
+    color: var(--text-quiet);
+}

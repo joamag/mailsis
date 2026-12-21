@@ -1,0 +1,44 @@
+.notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-height: 46px;
+    margin: 12px 0;
+    padding: 9px 14px;
+    border-radius: var(--radius-field);
+}
+
+.notice span {
+    flex: 1 1 220px;
+}
+
+.notice button {
+    color: inherit;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+.notice button:hover {
+    background: none;
+}
+
+.bad {
+    background: var(--bad-bg);
+    color: var(--bad);
+}
+
+.wait {
+    background: var(--wait-bg);
+    color: var(--wait);
+}
+
+.quiet {
+    background: var(--panel);
+    color: var(--text-quiet);
+}
+
+.quiet button {
+    color: var(--link);
+    text-decoration: none;
+}

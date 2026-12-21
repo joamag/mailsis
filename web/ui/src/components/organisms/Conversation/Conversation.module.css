@@ -1,0 +1,92 @@
+.conversation {
+    display: flex;
+    flex-direction: column;
+}
+
+.subject {
+    font-size: 27px;
+    font-weight: 650;
+    line-height: 1.15;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+}
+
+.verdict {
+    align-self: flex-start;
+    margin: 2px 0 6px -10px;
+    font-size: 14px;
+}
+
+.failed button {
+    color: var(--bad);
+}
+
+.message {
+    display: flex;
+    gap: 14px;
+    padding: 20px 0;
+    border-top: 1px solid var(--line);
+}
+
+.avatar {
+    flex: none;
+    align-self: flex-start;
+}
+
+.body {
+    flex: 1;
+}
+
+.body header {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+}
+
+.body header b {
+    font-weight: 650;
+}
+
+.body header small {
+    display: block;
+    margin-top: 1px;
+    color: var(--text-quiet);
+    font-size: 13.5px;
+    font-weight: 400;
+}
+
+.body time {
+    flex: none;
+    color: var(--text-quiet);
+    font-size: 13.5px;
+}
+
+.body p {
+    max-width: 66ch;
+    font-size: 16px;
+    line-height: 1.6;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.body p + p {
+    margin-top: 12px;
+}
+
+/* An email in HTML sits on a light card of its own, in every theme. */
+.html {
+    display: block;
+    width: 100%;
+    min-height: 80px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    background: #fff;
+}
+
+.files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 16px 0 4px;
+}

@@ -116,7 +116,14 @@ pub fn app(state: SharedState, ui: &Path) -> Router {
                 .delete(auth::sign_out),
         )
         .route("/api/counts", get(mail::counts))
-        .route("/api/conversations", get(mail::conversations))
+        .route(
+            "/api/conversations",
+            get(mail::conversations).patch(mail::update_conversations),
+        )
+        .route(
+            "/api/conversations/delete",
+            post(mail::delete_conversations),
+        )
         .route("/api/conversations/{thread}", get(mail::conversation))
         .route("/api/messages", patch(mail::update))
         .route("/api/messages/delete", post(mail::delete))

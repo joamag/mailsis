@@ -1,0 +1,23 @@
+.empty {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    margin: auto;
+    padding: 40px 20px;
+    text-align: center;
+}
+
+.balloon {
+    display: block;
+    width: 132px;
+}
+
+.empty h3 {
+    margin-top: 8px;
+    font-size: 22px;
+    font-weight: 650;
+}
+
+.empty p {
+    color: var(--text-quiet);
+}

@@ -1,0 +1,10 @@
+.key {
+    padding: 4px 6px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    color: var(--text-quiet);
+    font:
+        500 12px/1 var(--font-mono),
+        monospace;
+    white-space: nowrap;
+}

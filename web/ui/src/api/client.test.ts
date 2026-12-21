@@ -159,6 +159,27 @@ describe("api", () => {
         });
     });
 
+    it("changes conversations and deletes them", async () => {
+        const fetch = answer(200, { ids: ["a"] });
+
+        await api.updateConversations(["t"], {
+            from: "inbox",
+            folder: "archive",
+        });
+        await api.removeConversations(["t"]);
+
+        expect(sent(fetch, 0)).toMatchObject({
+            path: "/api/conversations",
+            method: "PATCH",
+            body: { threads: ["t"], from: "inbox", folder: "archive" },
+        });
+        expect(sent(fetch, 1)).toMatchObject({
+            path: "/api/conversations/delete",
+            method: "POST",
+            body: { threads: ["t"] },
+        });
+    });
+
     it("reads the raw content of an email as text", async () => {
         answer(200, "Subject: Hi\r\n\r\nBody");
 

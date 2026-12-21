@@ -1,0 +1,31 @@
+.entry {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: none;
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: var(--radius-button);
+    font-weight: 500;
+    transition: background var(--quick) var(--ease);
+}
+
+.entry span {
+    flex: 1;
+}
+
+.entry b {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--link);
+}
+
+.entry:hover {
+    background: var(--hover);
+}
+
+.chosen,
+.chosen:hover {
+    background: var(--selected);
+    font-weight: 600;
+}

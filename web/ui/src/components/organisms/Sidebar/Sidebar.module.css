@@ -1,0 +1,50 @@
+.sidebar {
+    display: flex;
+    flex: 0 0 226px;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 12px 12px;
+    overflow-y: auto;
+    animation: slide var(--glide) var(--ease);
+}
+
+.compose {
+    align-self: flex-start;
+    margin: 2px 0 14px;
+}
+
+.compose button {
+    padding: 16px 24px 16px 20px;
+    border-radius: var(--radius-window);
+    font-size: 16px;
+}
+
+/* The words of Compose come first, then its icon, as in the header. */
+.compose button {
+    flex-direction: row-reverse;
+}
+
+.sidebar h3 {
+    margin: 18px 12px 5px;
+    color: var(--text-quiet);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.space {
+    flex: 1;
+}
+
+/* The sidebar slides in from the left. */
+@keyframes slide {
+    from {
+        opacity: 0;
+        transform: translateX(-60%);
+    }
+}
+
+@media (max-width: 1060px) {
+    .sidebar {
+        flex-basis: 192px;
+    }
+}

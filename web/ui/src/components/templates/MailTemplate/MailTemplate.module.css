@@ -1,0 +1,87 @@
+.app {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: hidden;
+    container: app / inline-size;
+}
+
+.frame {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+}
+
+.stage {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    border-top: 1px solid var(--line);
+}
+
+/* With the sidebar, the stage gets a rounded top left corner. */
+.sided .stage {
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-width: 1px 0 0 1px;
+    border-radius: 20px 0 0;
+}
+
+.list {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+}
+
+.read {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+    background: var(--bg);
+}
+
+.mail {
+    flex: 1;
+    min-height: 0;
+    padding: 14px max(34px, (100% - 900px) / 2) 90px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.mail:focus {
+    outline: none;
+}
+
+/* Split: the list is a column on the left, beside the open email. */
+.split .list {
+    flex: 0 0 clamp(290px, 29cqw, 400px);
+    border-right: 1px solid var(--line);
+}
+
+.split.sided .list {
+    flex-basis: clamp(270px, 25cqw, 370px);
+}
+
+/* Focus: one centred column, with larger text. */
+.focus .stage {
+    justify-content: center;
+    border-color: transparent;
+}
+
+.focus .list {
+    flex: 0 1 800px;
+}
+
+.focus .mail {
+    padding: 3vh max(22px, (100% - 720px) / 2) 90px;
+}
+
+@media (max-width: 820px) {
+    .mail,
+    .focus .mail {
+        padding: 10px 18px 80px;
+    }
+}

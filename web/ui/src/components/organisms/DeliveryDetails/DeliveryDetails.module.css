@@ -1,0 +1,77 @@
+/* Technical details never move. */
+.details {
+    margin: 12px 0;
+    padding: 18px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-card);
+    background: var(--panel);
+}
+
+.details h3 {
+    margin-bottom: 12px;
+    font-size: 15px;
+    font-weight: 650;
+}
+
+.details ol {
+    display: grid;
+    gap: 13px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.details li {
+    position: relative;
+    padding-left: 22px;
+}
+
+.details li::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    left: 2px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+.details li:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    top: 18px;
+    bottom: -17px;
+    left: 6px;
+    width: 1px;
+    background: var(--line);
+}
+
+.details b {
+    display: block;
+    font-weight: 600;
+}
+
+.details li > span {
+    color: var(--text-quiet);
+}
+
+.details code {
+    color: var(--text-quiet);
+    font:
+        13px var(--font-mono),
+        monospace;
+    overflow-wrap: anywhere;
+}
+
+.seals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-top: 5px;
+}
+
+.raw {
+    display: block;
+    margin: 10px 0 -8px -10px;
+}

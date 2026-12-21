@@ -1,0 +1,36 @@
+.bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    min-height: 50px;
+    padding: 6px 14px;
+}
+
+.space {
+    flex: 1;
+}
+
+.position {
+    margin-right: 4px;
+    color: var(--text-quiet);
+    font-size: 14px;
+    white-space: nowrap;
+}
+
+/* The star pops when it is pressed. */
+.bar button[aria-pressed="true"] svg {
+    animation: pop 0.3s var(--ease);
+}
+
+@keyframes pop {
+    40% {
+        transform: scale(1.5) rotate(20deg);
+    }
+}
+
+@media (max-width: 820px) {
+    .position {
+        display: none;
+    }
+}

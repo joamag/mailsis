@@ -1,3 +1,60 @@
+const MONTHS = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+const WEEKDAYS = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * Writes the time of day of a time, on the clock where the app runs: "08:05".
+ */
+const clockOf = (time: number) => {
+    const date = new Date(time);
+    const hours = String(date.getHours()).padStart(2, "0");
+    const minutes = String(date.getMinutes()).padStart(2, "0");
+    return `${hours}:${minutes}`;
+};
+
+/**
+ * Counts the days between the days of two times, on the clock where the app runs.
+ */
+const daysBetween = (time: number, now: number) => {
+    const start = (value: number) => {
+        const date = new Date(value);
+        date.setHours(12, 0, 0, 0);
+        return date.getTime();
+    };
+    return Math.round((start(now) - start(time)) / DAY);
+};
+
+/**
+ * Joins names as they are said: "you, Sofia and Ravi".
+ */
+const and = (names: string[]) =>
+    names.length < 2
+        ? names.join("")
+        : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
 /**
  * Every word of the interface, labels for screen readers included.
  */
@@ -24,5 +81,157 @@ export const messages = {
             offline:
                 "Mailsis can't be reached. Check your connection and try again.",
         },
+    },
+    mail: {
+        folders: {
+            inbox: "Inbox",
+            later: "Later",
+            sent: "Sent",
+            archive: "Archive",
+            trash: "Trash",
+        },
+        kinds: {
+            people: "People",
+            receipts: "Receipts",
+            alerts: "Alerts",
+            reading: "Reading",
+        },
+        types: "Types",
+        compose: "Compose",
+        search: "Search mail",
+        sidebar: (shown: boolean) =>
+            shown ? "Hide the sidebar" : "Show the sidebar",
+        sidebarKey: (shown: boolean) =>
+            `${shown ? "Hide" : "Show"} the sidebar, key B`,
+        views: {
+            label: "View",
+            list: "List",
+            split: "Split",
+            focus: "Focus",
+        },
+        theme: (dark: boolean) => (dark ? "Light theme" : "Dark theme"),
+        signOut: "Sign out",
+        list: "Emails",
+        reading: "Open email",
+        unreadCount: (count: number) => `${count.toLocaleString("en")} unread`,
+        all: "All",
+        folderLabel: "Folders",
+        /**
+         * When an email was written, as the list shows it: "17:42" today,
+         * "Yesterday", or "18 Dec", with the year when it isn't this one.
+         */
+        listTime: (time: number, now: number) => {
+            const days = daysBetween(time, now);
+            if (days <= 0) return clockOf(time);
+            if (days === 1) return "Yesterday";
+            const date = new Date(time);
+            const day = `${date.getDate()} ${MONTHS[date.getMonth()].slice(0, 3)}`;
+            return date.getFullYear() === new Date(now).getFullYear()
+                ? day
+                : `${day} ${date.getFullYear()}`;
+        },
+        /**
+         * When an email was written, as a conversation shows it: "17:42"
+         * today, "Yesterday, 18:40", "Friday, 20:15" in the week, or
+         * "18 December, 10:14".
+         */
+        messageTime: (time: number, now: number) => {
+            const days = daysBetween(time, now);
+            const date = new Date(time);
+            if (days <= 0) return clockOf(time);
+            if (days === 1) return `Yesterday, ${clockOf(time)}`;
+            if (days < 7) return `${WEEKDAYS[date.getDay()]}, ${clockOf(time)}`;
+            const day = `${date.getDate()} ${MONTHS[date.getMonth()]}`;
+            return date.getFullYear() === new Date(now).getFullYear()
+                ? `${day}, ${clockOf(time)}`
+                : `${day} ${date.getFullYear()}, ${clockOf(time)}`;
+        },
+        noSubject: "(no subject)",
+        row: (subject: string, from: string, unread: boolean) =>
+            `Open ${subject}, from ${from}${unread ? ", unread" : ""}`,
+        toolbar: {
+            label: "Email actions",
+            back: "Back to the list",
+            archive: "Archive",
+            later: "Read later",
+            read: "Mark as read",
+            unread: "Mark as unread",
+            star: "Star",
+            trash: "Delete",
+            previous: "Previous email",
+            next: "Next email",
+            reply: "Reply",
+            position: (index: number, total: number) =>
+                `${index.toLocaleString("en")} of ${total.toLocaleString("en")}`,
+        },
+        verified: "Verified sender",
+        notVerified: "Not verified",
+        failedChecks:
+            "This may not be who it says. The sender failed the DKIM and DMARC checks.",
+        you: "You",
+        to: (names: string[]) => `to ${and(names)}`,
+        and,
+        pictures: "Pictures from other sites are hidden.",
+        showPictures: "Show pictures",
+        details: {
+            label: "Delivery details",
+            title: "How it got here",
+            received: "Received",
+            receivedText: (port: number | null, encrypted: boolean) =>
+                [
+                    "SMTP",
+                    port ? `port ${port}` : "",
+                    encrypted ? "encrypted with STARTTLS" : "not encrypted",
+                ]
+                    .filter(Boolean)
+                    .join(", "),
+            unknown: "Not recorded",
+            checked: "Checked",
+            notChecked: "Not checked when it arrived",
+            passed: "passed",
+            failed: "failed",
+            routed: "Routed",
+            stored: "Stored",
+            raw: "View raw message",
+        },
+        files: {
+            download: "Download",
+            size: (bytes: number) =>
+                bytes < 1024
+                    ? `${bytes} B`
+                    : bytes < 1024 * 1024
+                      ? `${Math.round(bytes / 1024)} KB`
+                      : `${(bytes / 1024 / 1024).toFixed(1)} MB`,
+            preview: (name: string) => `Picture ${name}`,
+            close: "Close",
+        },
+        raw: {
+            label: "Raw message",
+            size: (bytes: number) =>
+                `Raw message, ${bytes.toLocaleString("en")} bytes`,
+            copy: "Copy",
+            copied: "Copied",
+            selected: "Selected, press Ctrl or Cmd C",
+            close: "Close",
+        },
+        empty: {
+            title: "All clear",
+            text: "Nothing left here, so the balloon is taking a nap.",
+            nothing: "Nothing here",
+            noResults: "No results",
+            noMatch: (query: string) => `Nothing matches "${query}".`,
+        },
+        loading: "Loading",
+        archived: "Archived",
+        savedForLater: "Saved for later",
+        trashed: "Moved to Trash",
+        movedToInbox: "Moved to Inbox",
+        deleted: "Deleted for good",
+        undo: "Undo",
+        moveFailed: "The email couldn't be moved. Try again.",
+        deleteFailed: "The email couldn't be deleted. Try again.",
+        changeFailed: "The change couldn't be saved. Try again.",
+        undoFailed: "That couldn't be undone. Try again.",
+        unreachable: "Mailsis can't be reached. Check your connection.",
     },
 };

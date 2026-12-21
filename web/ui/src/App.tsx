@@ -1,6 +1,9 @@
 import { MailPage } from "./pages/MailPage/MailPage";
 import { SignInPage } from "./pages/SignInPage/SignInPage";
+import { MailProvider } from "./state/MailProvider";
+import { PreferencesProvider } from "./state/PreferencesProvider";
 import { useSession } from "./state/SessionProvider";
+import { ToastProvider } from "./state/ToastProvider";
 
 /**
  * The app: the sign-in screen, or the mailbox once signed in. Nothing shows
@@ -9,5 +12,14 @@ import { useSession } from "./state/SessionProvider";
 export function App() {
     const { status } = useSession();
     if (status === "checking") return null;
-    return status === "signedIn" ? <MailPage /> : <SignInPage />;
+    if (status === "signedOut") return <SignInPage />;
+    return (
+        <PreferencesProvider>
+            <ToastProvider>
+                <MailProvider>
+                    <MailPage />
+                </MailProvider>
+            </ToastProvider>
+        </PreferencesProvider>
+    );
 }
