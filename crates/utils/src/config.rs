@@ -744,6 +744,20 @@ type = "spam"
     }
 
     #[test]
+    fn test_load_example_config() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.example.toml");
+        let config = load_config(&path).unwrap();
+        assert_eq!(config.web.port, 8080);
+        assert_eq!(config.web.ui, "web/ui/dist");
+        assert!(config.web.tls.is_none());
+        assert!(config.delivery.local_domains.is_empty());
+        assert_eq!(config.delivery.hold, 6);
+        assert_eq!(config.delivery.retries, vec![60, 300, 900, 1800, 3600]);
+        assert_eq!(config.delivery.give_up, 259200);
+        assert!(config.delivery.dkim.is_none());
+    }
+
+    #[test]
     fn test_load_config_file_not_found() {
         let result = load_config(Path::new("/nonexistent/config.toml"));
         assert!(result.is_err());

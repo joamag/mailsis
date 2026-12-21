@@ -10,10 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 * Added the Mailsis logo, a hot-air balloon shaped like an envelope, shown in the README
+* Added a web interface to read and write email in the browser - [#21](https://github.com/joamag/mailsis/issues/21)
+* Added delivery of the emails written in it to other mail servers, signed with DKIM - [#21](https://github.com/joamag/mailsis/issues/21)
+* Added folders and read and starred flags, shared by the IMAP server and the web interface - [#21](https://github.com/joamag/mailsis/issues/21)
 
 ### Changed
 
 * Raised the minimum supported Rust version to 1.89
+* Made the IMAP server list the Inbox, Later, Sent, Archive and Trash folders - [#21](https://github.com/joamag/mailsis/issues/21)
+* Made the SMTP server record how each email was received and where it was routed - [#21](https://github.com/joamag/mailsis/issues/21)
 * Redesigned the README, with a sample session and a diagram of how emails are routed
 
 ### Fixed

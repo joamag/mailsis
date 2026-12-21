@@ -44,7 +44,41 @@ jobs:
         run: cargo llvm-cov --all-features --all-targets --package mailsis-smtp
       - name: Coverage report (IMAP)
         run: cargo llvm-cov --all-features --all-targets --package mailsis-imap
+      - name: Coverage report (web)
+        run: cargo llvm-cov --all-features --all-targets --package mailsis-web
       - name: Build development version
         run: cargo build --all-targets
       - name: Build release version
         run: cargo build --release --all-targets
+  interface:
+    name: Interface
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web/ui
+    steps:
+      - name: Checkout code from repository
+        uses: actions/checkout@v6
+      - name: Install Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: web/ui/.node-version
+          cache: npm
+          cache-dependency-path: web/ui/package-lock.json
+      - name: Print Node.js information
+        run: node --version
+      - name: Install dependencies
+        run: npm ci
+      - name: Verify code format
+        run: npm run format:check
+      - name: Verify code linting
+        run: npm run lint
+      - name: Verify types
+        run: npm run typecheck
+      - name: Run unit tests, with coverage
+        run: npm run test:coverage
+      - name: Build the interface
+        run: npm run build
+      - name: Build Storybook
+        run: npm run build-storybook
