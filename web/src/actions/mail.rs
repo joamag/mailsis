@@ -4,6 +4,8 @@
 //! identifiers that come from the browser are looked up in the index of
 //! that user, so that they never reach anyone else's emails or files.
 
+use std::collections::BTreeMap;
+
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderValue},
@@ -12,8 +14,8 @@ use axum::{
 };
 use mail_parser::MimeHeaders;
 use mailsis_utils::{
-    Conversation, ConversationPage, ConversationQuery, Folder, MessageKind, PersonStats,
-    UnreadCounts, PAGE_LIMIT,
+    Conversation, ConversationPage, ConversationQuery, Folder, MailboxError, MessageEntry,
+    MessageKind, PersonStats, StorageEngine, UnreadCounts, PAGE_LIMIT,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -39,6 +41,10 @@ const PERSON_CONVERSATIONS: i64 = 3;
 
 /// Most emails changed by a single request.
 const UPDATE_LIMIT: usize = 1000;
+
+/// Most emails of a conversation shown at once, the newest, the earlier
+/// ones read apart when asked for.
+const CONVERSATION_PAGE: usize = 50;
 
 /// Types of files opened in the browser rather than downloaded.
 const INLINE_TYPES: &[&str] = &[
@@ -143,13 +149,16 @@ pub async fn conversations(
     Ok(Json(with_deliveries(&state, &session.address, page).await?))
 }
 
-/// Whether a conversation is read from the trash.
+/// Whether a conversation is read from the trash, and the email before
+/// which its earlier emails are read.
 #[derive(Debug, Deserialize)]
 pub struct ConversationParams {
     pub trash: Option<bool>,
+    pub before: Option<String>,
 }
 
-/// Returns every email of a conversation, oldest first, ready to be shown.
+/// Returns the newest emails of a conversation, or those before the email
+/// `before`, oldest first, ready to be shown, with how many come earlier.
 pub async fn conversation(
     State(state): State<SharedState>,
     session: Session,
@@ -163,20 +172,46 @@ pub async fn conversation(
     if entries.is_empty() {
         return Err(ApiError::NotFound);
     }
+    let end = match &params.before {
+        Some(before) => entries
+            .iter()
+            .position(|entry| &entry.id == before)
+            .ok_or(ApiError::NotFound)?,
+        None => entries.len(),
+    };
+    let earlier = end.saturating_sub(CONVERSATION_PAGE);
+    let entries = &entries[earlier..end];
     let sent: Vec<String> = entries
         .iter()
         .filter(|entry| entry.from.address == session.address)
         .map(|entry| entry.id.clone())
         .collect();
     let mut deliveries = deliveries_of(&state, &session.address, &sent).await?;
-    let mut messages = Vec::with_capacity(entries.len());
+
+    // Read the files of the entries just found in the user's index, and
+    // parse them off the workers that answer the other requests
+    let mut emails = Vec::with_capacity(entries.len());
     for entry in entries {
-        let raw = state.mailbox.raw(&session.address, &entry.id).await?;
-        let mut view = MessageView::new(entry, &raw);
-        view.deliveries = deliveries.remove(&view.entry.id).unwrap_or_default();
-        messages.push(view);
+        let raw = state
+            .mailbox
+            .storage()
+            .retrieve(&session.address, &entry.id)
+            .await
+            .map_err(MailboxError::from)?;
+        emails.push((entry.clone(), raw));
     }
-    Ok(Json(json!({ "thread": thread, "messages": messages })).into_response())
+    let mut messages = tokio::task::spawn_blocking(move || {
+        emails
+            .into_iter()
+            .map(|(entry, raw)| MessageView::new(entry, &raw))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|error| ApiError::Internal(error.to_string()))?;
+    for view in &mut messages {
+        view.deliveries = deliveries.remove(&view.entry.id).unwrap_or_default();
+    }
+    Ok(Json(json!({ "thread": thread, "messages": messages, "earlier": earlier })).into_response())
 }
 
 /// The conversation shown, left out of the other conversations with a person.
@@ -417,12 +452,12 @@ pub struct ConversationUpdate {
 
 /// Returns the emails of some conversations in a folder, or in every folder
 /// but the trash, refusing more conversations than one page holds.
-async fn thread_ids(
+async fn thread_entries(
     state: &SharedState,
     account: &str,
     threads: &[String],
     from: Option<&str>,
-) -> Result<Vec<String>, ApiError> {
+) -> Result<Vec<MessageEntry>, ApiError> {
     if threads.len() > PAGE_LIMIT as usize {
         return Err(ApiError::BadRequest("threads"));
     }
@@ -430,25 +465,24 @@ async fn thread_ids(
         Some(folder) => Some(Folder::parse(folder).ok_or(ApiError::BadRequest("from"))?),
         None => None,
     };
-    let mut ids = Vec::new();
+    let mut found = Vec::new();
     for thread in threads {
         let entries = state
             .mailbox
             .conversation(account, thread, from == Some(Folder::Trash))
             .await?;
-        ids.extend(
+        found.extend(
             entries
                 .into_iter()
-                .filter(|entry| from.is_none_or(|from| entry.folder == from))
-                .map(|entry| entry.id),
+                .filter(|entry| from.is_none_or(|from| entry.folder == from)),
         );
     }
-    Ok(ids)
+    Ok(found)
 }
 
 /// Changes the read and starred flags, or the folder, of the emails of some
-/// conversations, and tells which emails changed, so that the change can be
-/// undone on those alone.
+/// conversations, and tells which emails changed and the folder each was in,
+/// so that the change can be undone on those alone, each to its folder.
 pub async fn update_conversations(
     State(state): State<SharedState>,
     session: Session,
@@ -458,13 +492,18 @@ pub async fn update_conversations(
         Some(folder) => Some(Folder::parse(folder).ok_or(ApiError::BadRequest("folder"))?),
         None => None,
     };
-    let ids = thread_ids(
+    let entries = thread_entries(
         &state,
         &session.address,
         &update.threads,
         update.from.as_deref(),
     )
     .await?;
+    let ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
+    let folders: BTreeMap<&str, &str> = entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry.folder.as_str()))
+        .collect();
     if let Some(seen) = update.seen {
         state.mailbox.set_seen(&session.address, &ids, seen).await?;
     }
@@ -480,7 +519,7 @@ pub async fn update_conversations(
             .move_to(&session.address, &ids, folder)
             .await?;
     }
-    Ok(Json(json!({ "ids": ids })))
+    Ok(Json(json!({ "ids": ids, "folders": folders })))
 }
 
 /// Which conversations to delete for good.
@@ -495,7 +534,11 @@ pub async fn delete_conversations(
     session: Session,
     Json(delete): Json<ConversationDelete>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let ids = thread_ids(&state, &session.address, &delete.threads, Some("trash")).await?;
+    let ids: Vec<String> = thread_entries(&state, &session.address, &delete.threads, Some("trash"))
+        .await?
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
     let deleted = state.mailbox.delete(&session.address, &ids).await?;
     Ok(Json(json!({ "deleted": deleted })))
 }
@@ -635,6 +678,66 @@ mod tests {
         assert_eq!(messages[1]["html"], false);
 
         let (status, _) = get(&app, &cookie, "/api/conversations/unknown").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(conversation["earlier"], 0);
+    }
+
+    #[tokio::test]
+    async fn test_conversation_pages() {
+        let (app, cookie, _) = signed_in().await;
+        for index in 0..CONVERSATION_PAGE + 5 {
+            app.store(
+                NORA,
+                &format!("long-{index:03}"),
+                &format!(
+                    "From: Ci <ci@builds.example>\r\nTo: nora@example.com\r\n\
+                     Subject: Build {index}\r\nDate: Fri, 18 Dec 2026 10:{:02}:{:02} +0000\r\n\
+                     References: <long@builds.example>\r\n\r\nBuild {index}",
+                    index / 60,
+                    index % 60
+                ),
+            )
+            .await;
+        }
+        app.state.mailbox.sync(NORA).await.unwrap();
+
+        // The newest emails come first, and the earlier ones when asked for
+        let (status, body) = get(&app, &cookie, "/api/conversations/long%40builds.example").await;
+        assert_eq!(status, StatusCode::OK);
+        let page: Value = serde_json::from_str(&body).unwrap();
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), CONVERSATION_PAGE);
+        assert_eq!(page["earlier"], 5);
+        assert_eq!(messages[0]["id"], "long-005");
+        assert_eq!(messages[CONVERSATION_PAGE - 1]["id"], "long-054");
+
+        let (status, body) = get(
+            &app,
+            &cookie,
+            "/api/conversations/long%40builds.example?before=long-005",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let page: Value = serde_json::from_str(&body).unwrap();
+        let ids: Vec<&str> = page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["long-000", "long-001", "long-002", "long-003", "long-004"]
+        );
+        assert_eq!(page["earlier"], 0);
+
+        // An email that isn't in the conversation is nowhere to start from
+        let (status, _) = get(
+            &app,
+            &cookie,
+            "/api/conversations/long%40builds.example?before=menu-1",
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
@@ -967,7 +1070,10 @@ mod tests {
             )
             .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, "{\"ids\":[\"menu-2\"]}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({ "ids": ["menu-2"], "folders": { "menu-2": "inbox" } })
+        );
         let first = app
             .state
             .mailbox
@@ -996,7 +1102,14 @@ mod tests {
                 Some(json!({ "threads": ["menu-1@northpier.example", "ravi-secret"], "starred": true })),
             )
             .await;
-        assert_eq!(body, "{\"ids\":[\"menu-1\",\"menu-2\"]}");
+        // Each email tells the folder it was in, to be undone back to it
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({
+                "ids": ["menu-1", "menu-2"],
+                "folders": { "menu-1": "later", "menu-2": "archive" }
+            })
+        );
         assert!(
             app.state
                 .mailbox

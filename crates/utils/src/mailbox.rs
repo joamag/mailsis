@@ -1129,7 +1129,7 @@ impl<S: StorageEngine> Mailbox<S> {
 }
 
 /// Returns the people of an address header, groups included.
-fn people(address: Option<&Address>) -> Vec<Person> {
+pub fn people(address: Option<&Address>) -> Vec<Person> {
     address
         .map(|address| {
             address

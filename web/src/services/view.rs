@@ -18,7 +18,7 @@ use std::{
 use ammonia::Builder;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mail_parser::{Message, MessageParser, MimeHeaders};
-use mailsis_utils::{MessageEntry, ROUTE_HEADER};
+use mailsis_utils::{people, MessageEntry, Person, ROUTE_HEADER};
 use serde::Serialize;
 
 use crate::services::delivery::DeliveryView;
@@ -48,6 +48,10 @@ pub struct MessageView {
     pub remote: bool,
 
     pub attachments: Vec<FileView>,
+
+    /// The people that replies go to, when the email names them apart
+    /// from its sender.
+    pub reply_to: Vec<Person>,
 
     /// The sender checks, when Mailsis ran them on arrival.
     pub checks: Option<Checks>,
@@ -140,6 +144,7 @@ impl MessageView {
             html,
             remote,
             attachments: attachments(&message),
+            reply_to: people(message.reply_to()),
             checks,
             received,
             route,
@@ -428,6 +433,7 @@ mod tests {
         );
         let view = build(&raw);
         assert_eq!(view.text.trim(), "Hello there");
+        assert!(view.reply_to.is_empty());
         assert!(!view.html);
         assert!(!view.remote);
         assert_eq!(view.attachments.len(), 2);
@@ -456,6 +462,27 @@ mod tests {
                 rule: "domain = \"example.com\"".to_string(),
                 handler: "file_storage".to_string(),
             })
+        );
+    }
+
+    #[test]
+    fn test_message_view_new_reply_to() {
+        let view = build(
+            "From: noreply@shop.example\r\nReply-To: \"Doe, Jane\" <Jane@Example.org>, b@example.org\r\n\
+             Subject: Order\r\n\r\nThanks",
+        );
+        assert_eq!(
+            view.reply_to,
+            vec![
+                Person {
+                    name: "Doe, Jane".to_string(),
+                    address: "jane@example.org".to_string(),
+                },
+                Person {
+                    name: String::new(),
+                    address: "b@example.org".to_string(),
+                },
+            ]
         );
     }
 

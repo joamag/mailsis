@@ -10,7 +10,7 @@ use std::path::Path;
 use axum::{
     extract::DefaultBodyLimit,
     http::{header, HeaderValue},
-    routing::{delete, get, patch, post},
+    routing::{any, delete, get, patch, post},
     Router,
 };
 use tower_http::{
@@ -21,7 +21,7 @@ use tower_http::{
 
 use crate::{
     actions::{compose, events, mail, send, session},
-    app::SharedState,
+    app::{ApiError, SharedState},
     services::uploads::UPLOAD_LIMIT,
 };
 
@@ -71,6 +71,7 @@ pub fn routes(state: SharedState, ui: &Path) -> Router {
         .route("/api/uploads/{id}", delete(compose::drop_upload))
         .route("/api/send", post(send::send))
         .route("/api/send/{id}/undo", post(send::undo))
+        .route("/api/{*path}", any(|| async { ApiError::NotFound }))
         .fallback_service(interface)
         .with_state(state)
         .layer(CompressionLayer::new())
@@ -114,6 +115,13 @@ mod tests {
         let (status, _, body) = app.request(Method::GET, "/inbox", &[], None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("<title>Mailsis</title>"));
+
+        // But not a path of the API, which answers that it doesn't know it
+        for method in [Method::GET, Method::POST] {
+            let (status, _, body) = app.request(method, "/api/unknown/path", &[], None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body, "{\"error\":\"not_found\"}");
+        }
     }
 
     #[tokio::test]
