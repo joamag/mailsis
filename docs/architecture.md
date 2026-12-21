@@ -24,23 +24,23 @@ The web server also writes email. Recipients of the local domains are handed to 
 
 The SMTP server takes the email in and hands each recipient to the routing, which stores it in the mailbox folder (1 to 4). The web server watches that folder, and when the folder of a user with the interface open changes, it waits 150 ms to gather what comes together and syncs their index (5 to 8). It then tells the browser with a server-sent event, and the browser reads the new page of conversations, with the new rows marked (9 to 12). A slower sync of every open mailbox, once a minute, covers the changes that the watcher may miss, as on some network file systems.
 
-A mail client reads the same index over IMAP, which the IMAP server syncs before it lists a folder (13).
+A mail client reads the same index over IMAP, which the IMAP server syncs when a folder is selected and on NOOP (13).
 
 ## Sending
 
 <img src="../res/flow-send.svg" alt="How an email written in the web interface is held for Undo, released, and delivered" width="820" />
 
-An email is built when it is sent and kept in the `.outbox` folder of the mailbox, held for 6 seconds, and the browser is told when it leaves (1 to 4). Until then, Undo really undoes, as nothing has left the server (5 and 6).
+An email is built when it is sent and kept in the `.outbox` folder of the mailbox, held for 6 seconds, and the browser is told when it leaves (1 to 4). Until then, Undo really undoes, as nothing has left the server (5 and 6), and the files uploaded for it wait until it leaves, so that it can be sent again as it was.
 
-The outbox worker claims the emails whose hold ended, so that none is released twice, signs them with DKIM and keeps a copy in Sent (7 and 8). An email left half released when the server stopped is released again when it starts. Recipients of the local domains get theirs through the routing, and a delivery is recorded for each of the others (9 and 10). The delivery worker looks up the mail servers of each domain, sends over `STARTTLS` when offered, and records what the server answered (11 to 13). A delivery that fails for a while is tried again, after 1, 5, 15, 30 and 60 minutes and then every hour, for up to 3 days, and the conversation shows where each email stands.
+The outbox worker claims the emails whose hold ended, for a minute, so that none is released twice, signs them with DKIM and keeps a copy in Sent (7 and 8). An email whose release stopped halfway, as when the server stopped, is claimed again once that minute is over, leaving out the recipients it already reached. Recipients of the local domains get theirs through the routing, and a delivery is recorded for each of the others (9 and 10). The delivery worker, which tries up to ten deliveries at once so that a slow server holds up only its own, looks up the mail servers of each domain, sends over `STARTTLS` when offered, and records what the server answered (11 to 13). A delivery that fails for a while is tried again, after 1, 5, 15, 30 and 60 minutes and then every hour, for up to 3 days, and the conversation shows where each email stands.
 
 ## Signing in
 
 <img src="../res/flow-sign-in.svg" alt="How a user signs in to the web interface, and how every later request is checked" width="820" />
 
-Users sign in with the same address and password as in SMTP and IMAP (1 to 5). Failed sign-ins are counted by address and by client, and once there are too many, even the right password is refused until the window passes. A session is a random token, given to the browser in a cookie that scripts can't read and other sites can't send, and stored only as its SHA-256, so that a copy of the database gives no session away (6 to 9).
+Users sign in with the same address and password as in SMTP and IMAP (1 to 5). Failed sign-ins are counted by address and by client, and once there are too many, even the right password is refused until the window passes. A session is a random token, given to the browser in a cookie that scripts can't read and other sites can't send, and stored only as its SHA-256, so that a copy of the database gives no session away (6 to 9). Behind a proxy, the client and whether it used HTTPS are read from the headers of the proxies listed in `web.trusted_proxies` only.
 
-Every later request is checked against the session of its cookie, and one that changes something must also carry the CSRF token of the session in a header, which a form on another site can't set (10 to 14).
+Every later request is checked against the session of its cookie, which ends when it expires, when its user is removed or when their password changes, and one that changes something must also carry the CSRF token of the session in a header, which a form on another site can't set (10 to 15).
 
 ## The web server
 
