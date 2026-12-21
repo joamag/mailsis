@@ -2,8 +2,10 @@
 //! seconds, so that they can be undone, before they are released.
 //!
 //! An email is `held` when sent, then `undone`, or claimed as `releasing`
-//! and finally `sent`. Its state only moves through these methods, so that
-//! two releases never take the same email.
+//! for a while and finally `sent`. Its state only moves through these
+//! methods, so that two releases never take the same email, and an email
+//! whose release stopped halfway, as when the server stopped, is claimed
+//! again once that while is over.
 
 use mailsis_utils::Database;
 use sqlx::Row;
@@ -22,12 +24,14 @@ const RELEASING: &str = "releasing";
 /// An email that left the outbox.
 const SENT: &str = "sent";
 
-/// An email of the outbox, with who it goes to.
+/// An email of the outbox, with who it goes to and the uploaded files it
+/// carries, which wait until it leaves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldEmail {
     pub id: String,
     pub account: String,
     pub recipients: Vec<String>,
+    pub uploads: Vec<String>,
 }
 
 /// The emails held before they leave.
@@ -44,12 +48,13 @@ impl Outbox {
     /// Holds an email until `send_at`, in milliseconds since the epoch.
     pub async fn hold(&self, email: &HeldEmail, send_at: i64, created: i64) -> DataResult<()> {
         sqlx::query(&self.database.sql(
-            "INSERT INTO outbox (id, account, recipients, send_at, state, created) \
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO outbox (id, account, recipients, uploads, send_at, state, created) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         ))
         .bind(&email.id)
         .bind(&email.account)
         .bind(serde_json::to_string(&email.recipients).unwrap_or_default())
+        .bind(serde_json::to_string(&email.uploads).unwrap_or_default())
         .bind(send_at)
         .bind(HELD)
         .bind(created)
@@ -75,29 +80,15 @@ impl Outbox {
             > 0)
     }
 
-    /// Holds again the emails left half released when the server stopped,
-    /// and returns how many.
-    pub async fn recover(&self) -> DataResult<u64> {
-        Ok(sqlx::query(
-            &self
-                .database
-                .sql("UPDATE outbox SET state = ? WHERE state = ?"),
-        )
-        .bind(HELD)
-        .bind(RELEASING)
-        .execute(self.database.pool())
-        .await?
-        .rows_affected())
-    }
-
-    /// Returns up to `limit` held emails whose hold ended by `now`, the
-    /// oldest first.
+    /// Returns up to `limit` emails whose hold ended by `now`, the oldest
+    /// first, with those whose release stopped halfway a while ago.
     pub async fn due(&self, now: i64, limit: i64) -> DataResult<Vec<HeldEmail>> {
         sqlx::query(&self.database.sql(
-            "SELECT id, account, recipients FROM outbox WHERE state = ? AND send_at <= ? \
-             ORDER BY send_at LIMIT ?",
+            "SELECT id, account, recipients, uploads FROM outbox \
+             WHERE state IN (?, ?) AND send_at <= ? ORDER BY send_at LIMIT ?",
         ))
         .bind(HELD)
+        .bind(RELEASING)
         .bind(now)
         .bind(limit)
         .fetch_all(self.database.pool())
@@ -109,22 +100,27 @@ impl Outbox {
                 account: row.try_get("account")?,
                 recipients: serde_json::from_str(&row.try_get::<String, _>("recipients")?)
                     .unwrap_or_default(),
+                uploads: serde_json::from_str(&row.try_get::<String, _>("uploads")?)
+                    .unwrap_or_default(),
             })
         })
         .collect()
     }
 
-    /// Claims a held email for its release, telling whether it was still
-    /// held, so that only one release takes it.
-    pub async fn claim(&self, id: &str) -> DataResult<bool> {
-        Ok(sqlx::query(
-            &self
-                .database
-                .sql("UPDATE outbox SET state = ? WHERE id = ? AND state = ?"),
-        )
+    /// Claims an email due by `now` for its release, keeping it until
+    /// `until`, and tells whether it was taken, so that only one release
+    /// takes it at a time.
+    pub async fn claim(&self, id: &str, now: i64, until: i64) -> DataResult<bool> {
+        Ok(sqlx::query(&self.database.sql(
+            "UPDATE outbox SET state = ?, send_at = ? WHERE id = ? AND state IN (?, ?) \
+             AND send_at <= ?",
+        ))
         .bind(RELEASING)
+        .bind(until)
         .bind(id)
         .bind(HELD)
+        .bind(RELEASING)
+        .bind(now)
         .execute(self.database.pool())
         .await?
         .rows_affected()
@@ -159,6 +155,7 @@ mod tests {
                 "tomas@northpier.example".to_string(),
                 "ravi@example.com".to_string(),
             ],
+            uploads: vec!["notes".to_string()],
         }
     }
 
@@ -190,29 +187,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_claim_and_sent() {
+    async fn test_claim() {
         let (data, _, _temp_dir) = test_data().await;
         data.outbox.hold(&email("a"), 100, 0).await.unwrap();
 
-        assert!(data.outbox.claim("a").await.unwrap());
-        assert!(!data.outbox.claim("a").await.unwrap());
+        // An email isn't taken before its time, and only once
+        assert!(!data.outbox.claim("a", 99, 1000).await.unwrap());
+        assert!(data.outbox.claim("a", 100, 1000).await.unwrap());
+        assert!(!data.outbox.claim("a", 100, 1000).await.unwrap());
 
-        // A claimed email can't be undone, nor is it due again
+        // A claimed email can't be undone, nor is it due while kept
         assert!(!data.outbox.undo("nora@example.com", "a").await.unwrap());
-        assert!(data.outbox.due(100, 10).await.unwrap().is_empty());
+        assert!(data.outbox.due(999, 10).await.unwrap().is_empty());
 
-        data.outbox.sent("a").await.unwrap();
-        assert_eq!(data.outbox.recover().await.unwrap(), 0);
+        // One whose release stopped halfway is due again once kept long enough
+        assert_eq!(data.outbox.due(1000, 10).await.unwrap(), vec![email("a")]);
+        assert!(data.outbox.claim("a", 1000, 2000).await.unwrap());
     }
 
     #[tokio::test]
-    async fn test_recover() {
+    async fn test_sent() {
         let (data, _, _temp_dir) = test_data().await;
         data.outbox.hold(&email("a"), 100, 0).await.unwrap();
-        data.outbox.claim("a").await.unwrap();
+        data.outbox.claim("a", 100, 1000).await.unwrap();
 
-        assert_eq!(data.outbox.recover().await.unwrap(), 1);
-
-        assert_eq!(data.outbox.due(100, 10).await.unwrap(), vec![email("a")]);
+        // An email that left is never due again
+        data.outbox.sent("a").await.unwrap();
+        assert!(data.outbox.due(i64::MAX, 10).await.unwrap().is_empty());
+        assert!(!data.outbox.claim("a", i64::MAX, i64::MAX).await.unwrap());
     }
 }

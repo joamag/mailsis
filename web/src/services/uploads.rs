@@ -18,6 +18,12 @@ use crate::{
 /// Most bytes of a file attached to an email.
 pub const UPLOAD_LIMIT: usize = 25 * 1024 * 1024;
 
+/// Most files an account keeps waiting to be sent.
+pub const ACCOUNT_UPLOADS: usize = 50;
+
+/// Most bytes of the files an account keeps waiting to be sent.
+const ACCOUNT_BYTES: i64 = 100 * 1024 * 1024;
+
 /// How long a file is kept when no email carries it, in milliseconds.
 const UPLOAD_AGE: i64 = 24 * 60 * 60 * 1000;
 
@@ -87,6 +93,12 @@ pub async fn store(
         return Err(ApiError::BadRequest("size"));
     }
     forget_old_uploads(state).await?;
+    let sizes = state.data.uploads.sizes(account).await?;
+    if sizes.len() >= ACCOUNT_UPLOADS
+        || sizes.iter().sum::<i64>() + bytes.len() as i64 > ACCOUNT_BYTES
+    {
+        return Err(ApiError::BadRequest("uploads"));
+    }
     let upload = Upload {
         id: Uuid::new_v4().to_string(),
         name: clean_name(name),
@@ -211,6 +223,47 @@ mod tests {
             )
             .await,
             Err(ApiError::BadRequest("size"))
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_store_too_many() {
+        let app = TestApp::new().await;
+        let record = |id: usize, size: i64| Upload {
+            id: format!("u{id}"),
+            name: "a.txt".to_string(),
+            content_type: "text/plain".to_string(),
+            size,
+        };
+        let now = Utc::now().timestamp_millis();
+        for id in 0..ACCOUNT_UPLOADS - 1 {
+            app.state
+                .data
+                .uploads
+                .create("nora@example.com", &record(id, 1), now)
+                .await
+                .unwrap();
+        }
+
+        // An account keeps a bounded number of files waiting
+        store(&app.state, "nora@example.com", "a.txt", None, b"a")
+            .await
+            .unwrap();
+        assert!(matches!(
+            store(&app.state, "nora@example.com", "b.txt", None, b"b").await,
+            Err(ApiError::BadRequest("uploads"))
+        ));
+
+        // And of bounded size, whatever their number
+        app.state
+            .data
+            .uploads
+            .create("ravi@example.com", &record(99, ACCOUNT_BYTES), now)
+            .await
+            .unwrap();
+        assert!(matches!(
+            store(&app.state, "ravi@example.com", "c.txt", None, b"c").await,
+            Err(ApiError::BadRequest("uploads"))
         ));
     }
 

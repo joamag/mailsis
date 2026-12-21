@@ -65,6 +65,22 @@ impl Uploads {
         .transpose()
     }
 
+    /// Returns the sizes of the files that an account uploaded, waiting to
+    /// be sent.
+    pub async fn sizes(&self, account: &str) -> DataResult<Vec<i64>> {
+        sqlx::query(
+            &self
+                .database
+                .sql("SELECT size FROM uploads WHERE account = ?"),
+        )
+        .bind(account)
+        .fetch_all(self.database.pool())
+        .await?
+        .iter()
+        .map(|row| row.try_get("size"))
+        .collect()
+    }
+
     /// Removes the record of a file.
     pub async fn delete(&self, id: &str) -> DataResult<()> {
         sqlx::query(&self.database.sql("DELETE FROM uploads WHERE id = ?"))
@@ -123,6 +139,34 @@ mod tests {
         assert_eq!(
             data.uploads.find("nora@example.com", "b").await.unwrap(),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn test_sizes() {
+        let (data, _, _temp_dir) = test_data().await;
+        assert!(data
+            .uploads
+            .sizes("nora@example.com")
+            .await
+            .unwrap()
+            .is_empty());
+        data.uploads
+            .create("nora@example.com", &upload("a"), 10)
+            .await
+            .unwrap();
+        data.uploads
+            .create("nora@example.com", &upload("b"), 10)
+            .await
+            .unwrap();
+        data.uploads
+            .create("ravi@example.com", &upload("c"), 10)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            data.uploads.sizes("nora@example.com").await.unwrap(),
+            vec![2048, 2048]
         );
     }
 

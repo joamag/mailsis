@@ -214,8 +214,17 @@ mod tests {
         assert!(raw.contains("menu.pdf"));
         assert!(raw.contains("notes.txt"));
 
-        // The uploaded file is in the email now, and waits no more
+        // The uploaded file waits until the email leaves, so that it can be undone
         let upload_id = upload["id"].as_str().unwrap();
+        assert!(app
+            .state
+            .data
+            .uploads
+            .find("nora@example.com", upload_id)
+            .await
+            .unwrap()
+            .is_some());
+        release_due(&app.state).await.unwrap();
         assert!(app
             .state
             .data

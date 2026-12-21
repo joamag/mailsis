@@ -33,7 +33,7 @@ use crate::{
     data::{DeliveryState, HeldEmail, Outcome},
     services::{
         auth::profile_name,
-        uploads::{read_upload, remove_upload},
+        uploads::{read_upload, remove_upload, ACCOUNT_UPLOADS},
         view::{content_type, parse},
     },
 };
@@ -52,6 +52,13 @@ const TICK: Duration = Duration::from_millis(500);
 
 /// Held emails released in one look at the outbox.
 const RELEASES: i64 = 20;
+
+/// Time a release keeps an email, in milliseconds, after which another one
+/// may take it, as when the server stopped in the middle.
+const LEASE: i64 = 60 * 1000;
+
+/// Most bytes of the files of one email, uploaded and forwarded together.
+pub const EMAIL_FILES: i64 = 50 * 1024 * 1024;
 
 /// Headers signed with DKIM, those a reader sees and trusts.
 const SIGNED: &[&str] = &[
@@ -214,6 +221,9 @@ pub async fn hold(
     if outgoing.body.len() > BODY_LENGTH || outgoing.subject.len() > 998 {
         return Err(ApiError::BadRequest("size"));
     }
+    if outgoing.uploads.len() > ACCOUNT_UPLOADS {
+        return Err(ApiError::BadRequest("upload"));
+    }
 
     let account = account.to_string();
     let name = profile_name(state, &account).await?;
@@ -260,19 +270,7 @@ pub async fn hold(
         }
     }
 
-    // A forward carries the files of the email it forwards
-    if let Some(forwarded) = &outgoing.forward {
-        let raw = state.mailbox.raw(&account, forwarded).await?;
-        let message = parse(&raw);
-        for part in message.attachments() {
-            let name = part
-                .attachment_name()
-                .map(str::to_string)
-                .unwrap_or_else(|| "file".to_string());
-            builder = builder.attachment(content_type(part), name, part.contents().to_vec());
-        }
-    }
-
+    // Weigh the files from their records before reading any of them
     let mut uploads = Vec::with_capacity(outgoing.uploads.len());
     for upload in &outgoing.uploads {
         let upload = state
@@ -281,9 +279,33 @@ pub async fn hold(
             .find(&account, upload)
             .await?
             .ok_or(ApiError::BadRequest("upload"))?;
+        uploads.push(upload);
+    }
+    let mut files: i64 = uploads.iter().map(|upload| upload.size).sum();
+    if files > EMAIL_FILES {
+        return Err(ApiError::BadRequest("size"));
+    }
+
+    // A forward carries the files of the email it forwards
+    if let Some(forwarded) = &outgoing.forward {
+        let raw = state.mailbox.raw(&account, forwarded).await?;
+        let message = parse(&raw);
+        for part in message.attachments() {
+            files += part.contents().len() as i64;
+            if files > EMAIL_FILES {
+                return Err(ApiError::BadRequest("size"));
+            }
+            let name = part
+                .attachment_name()
+                .map(str::to_string)
+                .unwrap_or_else(|| "file".to_string());
+            builder = builder.attachment(content_type(part), name, part.contents().to_vec());
+        }
+    }
+
+    for upload in &uploads {
         let bytes = read_upload(state, &upload.id).await?;
         builder = builder.attachment(upload.content_type.clone(), upload.name.clone(), bytes);
-        uploads.push(upload.id);
     }
 
     let raw = builder
@@ -314,13 +336,9 @@ pub async fn hold(
             .iter()
             .map(|recipient| recipient.to_string())
             .collect(),
+        uploads: uploads.into_iter().map(|upload| upload.id).collect(),
     };
     state.data.outbox.hold(&held, send_at, now).await?;
-
-    // The files are in the email now, and wait no more
-    for upload in uploads {
-        remove_upload(state, &upload).await?;
-    }
     info!(account = %account, id = %id, recipients = recipients.len(), "Email held");
     Ok(Held { id, send_at })
 }
@@ -337,12 +355,10 @@ pub async fn undo(state: &SharedState, account: &str, id: &str) -> Result<(), Ap
 }
 
 /// Releases the emails whose hold ended, until the server stops. An email
-/// left half released when the server stopped is released again.
+/// left half released when the server stopped is released again once its
+/// lease ends.
 pub fn spawn_outbox(state: SharedState) {
     tokio::spawn(async move {
-        if let Err(failure) = state.data.outbox.recover().await {
-            error!(error = %failure, "Failed to read the outbox");
-        }
         loop {
             if let Err(failure) = release_due(&state).await {
                 error!(error = ?failure, "Failed to release held emails");
@@ -357,18 +373,15 @@ pub fn spawn_outbox(state: SharedState) {
 
 /// Releases the held emails whose time came, each once.
 pub async fn release_due(state: &SharedState) -> Result<usize, ApiError> {
-    let due = state
-        .data
-        .outbox
-        .due(Utc::now().timestamp_millis(), RELEASES)
-        .await?;
+    let now = Utc::now().timestamp_millis();
+    let due = state.data.outbox.due(now, RELEASES).await?;
     let mut released = 0;
     for held in due {
         // Another release may have claimed it in the meantime
-        if !state.data.outbox.claim(&held.id).await? {
+        if !state.data.outbox.claim(&held.id, now, now + LEASE).await? {
             continue;
         }
-        release(state, &held.id, &held.account, &held.recipients).await?;
+        release(state, &held).await?;
         released += 1;
     }
     Ok(released)
@@ -376,12 +389,16 @@ pub async fn release_due(state: &SharedState) -> Result<usize, ApiError> {
 
 /// Releases a held email: signs it, keeps it in Sent, gives it to the
 /// recipients that are Mailsis users and queues it for the others.
-async fn release(
-    state: &SharedState,
-    id: &str,
-    account: &str,
-    recipients: &[String],
-) -> Result<(), ApiError> {
+///
+/// A release that stopped halfway can run again: the recipients that the
+/// email already reached, or was queued for, are left out.
+async fn release(state: &SharedState, held: &HeldEmail) -> Result<(), ApiError> {
+    let HeldEmail {
+        id,
+        account,
+        recipients,
+        uploads,
+    } = held;
     let path = state.root.join(OUTBOX).join(format!("{id}.eml"));
     let raw = tokio::fs::read_to_string(&path)
         .await
@@ -410,7 +427,20 @@ async fn release(
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?;
 
+    let done: Vec<String> = state
+        .data
+        .deliveries
+        .of(account, std::slice::from_ref(id))
+        .await?
+        .remove(id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|delivery| delivery.recipient)
+        .collect();
     for recipient in recipients {
+        if done.contains(recipient) {
+            continue;
+        }
         if state.sending.is_local(recipient) {
             let mut message = EmailMessage::from_raw(account, recipient, &raw);
             message.received = Some(format!(
@@ -469,6 +499,13 @@ async fn release(
 
     state.data.outbox.sent(id).await?;
     let _ = tokio::fs::remove_file(&path).await;
+
+    // Let go of the files uploaded for the email, which carries them now
+    for upload in uploads {
+        if let Err(failure) = remove_upload(state, upload).await {
+            warn!(id = %upload, error = ?failure, "Failed to remove an upload");
+        }
+    }
     state.events.changed(account);
     state.sending.wake.notify_waiters();
     info!(account = %account, id = %id, "Email released");
@@ -488,7 +525,11 @@ mod tests {
     use sqlx::Row;
 
     use super::*;
-    use crate::{app::tests::TestApp, data::DeliveryState, services::delivery::deliveries_of};
+    use crate::{
+        app::tests::TestApp,
+        data::{DeliveryState, Upload},
+        services::{delivery::deliveries_of, uploads::store},
+    };
 
     /// The public key of `certs/server.key.pem`, which signs in these tests.
     const PUBLIC_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxXTgLS5sxqj2FRwNYrSgMxZAfA04FwTVe1ykFwey3jt9CWamyJkDQaZv0t6rcfqy8db34VVaJ5uFHTMUYd9Z52dMArTXre1BOznDMCi+kt7DHZUpFN0s+UunJTc/tf11s7AQ//tn8brjaAAPyYC9SmsDgy71Iw8OaqEqYp0EsSmnqavpSCVRclv4SOOKT1v7ZTaj87dasGVNeosLwplzLNkpn80s03ChfIl7bN8MzbWycDpr6kT3FRcrQwmkeSg1bl+6HU8lgVdvFTMizjf4GfexNbTMr+FScv88D+C8SlAYEPjnhfsiZBtUSYgDm0NoPHb2zitIIxYVYrox2CbUQQIDAQAB";
@@ -660,6 +701,10 @@ mod tests {
                 "reply_to",
             ),
             (json!({ "to": ["a@b.c"], "uploads": ["unknown"] }), "upload"),
+            (
+                json!({ "to": ["a@b.c"], "uploads": vec!["x"; ACCOUNT_UPLOADS + 1] }),
+                "upload",
+            ),
         ] {
             let outgoing: Outgoing = serde_json::from_value(outgoing).unwrap();
             match hold(&app.state, "nora@example.com", &outgoing).await {
@@ -667,34 +712,66 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+
+        // The files of an email are weighed before any is read
+        let huge = Upload {
+            id: "huge".to_string(),
+            name: "huge.bin".to_string(),
+            content_type: "application/octet-stream".to_string(),
+            size: EMAIL_FILES + 1,
+        };
+        app.state
+            .data
+            .uploads
+            .create("nora@example.com", &huge, Utc::now().timestamp_millis())
+            .await
+            .unwrap();
+        let outgoing: Outgoing =
+            serde_json::from_value(json!({ "to": ["a@b.c"], "uploads": ["huge"] })).unwrap();
+        assert!(matches!(
+            hold(&app.state, "nora@example.com", &outgoing).await,
+            Err(ApiError::BadRequest("size"))
+        ));
     }
 
     #[tokio::test]
     async fn test_undo() {
         let app = TestApp::new().await;
-        let held = held(&app, json!({ "to": ["a@b.c"], "body": "Oops" })).await;
+        let oops = held(&app, json!({ "to": ["a@b.c"], "body": "Oops" })).await;
 
         // Someone else can't undo it
         assert!(matches!(
-            undo(&app.state, "ravi@example.com", &held.id).await,
+            undo(&app.state, "ravi@example.com", &oops.id).await,
             Err(ApiError::BadRequest("sent"))
         ));
 
-        undo(&app.state, "nora@example.com", &held.id)
+        undo(&app.state, "nora@example.com", &oops.id)
             .await
             .unwrap();
         assert!(!app
             .state
             .root
             .join(OUTBOX)
-            .join(format!("{}.eml", held.id))
+            .join(format!("{}.eml", oops.id))
             .exists());
 
         // Nothing of it leaves, and it can't be undone twice
         assert_eq!(release_due(&app.state).await.unwrap(), 0);
-        assert!(undo(&app.state, "nora@example.com", &held.id)
+        assert!(undo(&app.state, "nora@example.com", &oops.id)
             .await
             .is_err());
+
+        // The files of an email undone wait for it to be sent again
+        let upload = store(&app.state, "nora@example.com", "notes.txt", None, b"notes")
+            .await
+            .unwrap();
+        let outgoing = json!({ "to": ["a@b.c"], "body": "Notes", "uploads": [upload.id] });
+        let first = held(&app, outgoing.clone()).await;
+        undo(&app.state, "nora@example.com", &first.id)
+            .await
+            .unwrap();
+        let again = held(&app, outgoing).await;
+        assert_ne!(again.id, first.id);
     }
 
     #[tokio::test]
@@ -804,14 +881,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_release_due_again() {
+        let app = TestApp::new().await;
+        let upload = store(&app.state, "nora@example.com", "notes.txt", None, b"notes")
+            .await
+            .unwrap();
+        let id = held(
+            &app,
+            json!({ "to": ["ravi@example.com", "tomas@northpier.example"], "body": "Hi", "uploads": [upload.id] }),
+        )
+        .await
+        .id;
+        let path = app.state.root.join(OUTBOX).join(format!("{id}.eml"));
+        let raw = std::fs::read_to_string(&path).unwrap();
+
+        // The files wait until the email leaves
+        assert!(read_upload(&app.state, &upload.id).await.is_ok());
+        release_due(&app.state).await.unwrap();
+        assert!(read_upload(&app.state, &upload.id).await.is_err());
+
+        // A release that stopped halfway runs again once its lease ends,
+        // and leaves out the recipients that the email already reached
+        std::fs::write(&path, &raw).unwrap();
+        sqlx::query("UPDATE outbox SET state = 'releasing', send_at = 0")
+            .execute(app.state.mailbox.database().pool())
+            .await
+            .unwrap();
+        assert_eq!(release_due(&app.state).await.unwrap(), 1);
+        app.state.mailbox.sync("ravi@example.com").await.unwrap();
+        assert_eq!(
+            app.state
+                .mailbox
+                .entries("ravi@example.com", Folder::Inbox)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let deliveries = deliveries_of(&app.state, "nora@example.com", std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .remove(&id)
+            .unwrap();
+        assert_eq!(deliveries.len(), 2);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
     async fn test_spawn_outbox() {
         let app = TestApp::new().await;
         let id = held(&app, json!({ "to": ["ravi@example.com"], "body": "Hi" }))
             .await
             .id;
 
-        // An email left half released when the server stopped is released again
-        sqlx::query("UPDATE outbox SET state = 'releasing'")
+        // An email left half released when the server stopped is released
+        // again once its lease ends
+        sqlx::query("UPDATE outbox SET state = 'releasing', send_at = 0")
             .execute(app.state.mailbox.database().pool())
             .await
             .unwrap();

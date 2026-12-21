@@ -203,6 +203,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
                 id VARCHAR(64) NOT NULL, \
                 account VARCHAR(255) NOT NULL, \
                 recipients TEXT NOT NULL, \
+                uploads TEXT NOT NULL, \
                 send_at BIGINT NOT NULL, \
                 state VARCHAR(16) NOT NULL, \
                 created BIGINT NOT NULL, \
