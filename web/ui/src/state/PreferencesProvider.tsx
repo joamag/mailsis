@@ -1,5 +1,6 @@
 import {
     createContext,
+    useCallback,
     useContext,
     useEffect,
     useMemo,
@@ -11,7 +12,8 @@ import {
     preferencesReducer,
     savePreferences,
 } from "./preferences";
-import type { Preferences, View } from "./preferences";
+import { hold } from "./motion";
+import type { Preferences, PreferencesAction, View } from "./preferences";
 import { shownTheme } from "./theme";
 
 type Preferring = Preferences & {
@@ -41,18 +43,25 @@ export function PreferencesProvider({ children }: Props) {
 
     useEffect(() => savePreferences(preferences), [preferences]);
 
+    /**
+     * Changes a preference, drawn inside a move in its transition.
+     */
+    const change = useCallback((action: PreferencesAction) => {
+        if (!hold(() => dispatch(action))) dispatch(action);
+    }, []);
+
     const preferring = useMemo<Preferring>(
         () => ({
             ...preferences,
-            setView: (view) => dispatch({ type: "view", view }),
-            setSidebar: (on) => dispatch({ type: "sidebar", on }),
+            setView: (view) => change({ type: "view", view }),
+            setSidebar: (on) => change({ type: "sidebar", on }),
             toggleTheme: () =>
                 dispatch({
                     type: "theme",
                     theme: shownTheme() === "dark" ? "light" : "dark",
                 }),
         }),
-        [preferences],
+        [preferences, change],
     );
 
     return (

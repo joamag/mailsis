@@ -3,7 +3,7 @@ import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Conversation } from "../../../api/types";
 import { NOW, conversation } from "../../../test/mail";
-import { MessageList, heightOf, whoOf } from "./MessageList";
+import { INTRO_TIME, MessageList, heightOf, whoOf } from "./MessageList";
 import styles from "./MessageList.module.css";
 
 /**
@@ -350,4 +350,52 @@ describe("MessageList", () => {
             expect(screen.queryByText("Delivered")).toBeNull();
         },
     );
+
+    it("brings in the first rows one after the other, once", () => {
+        vi.useFakeTimers();
+        const { rerender, container } = list({ rows: [], ready: false });
+        const track = () => container.querySelector(`.${styles.track}`);
+
+        rerender(
+            <MessageList
+                rows={many(3)}
+                ready
+                layout="list"
+                narrow={false}
+                star={false}
+                selected={null}
+                fresh={[]}
+                me="nora@example.com"
+                now={NOW}
+                empty="Nothing here"
+                label="Emails"
+                onAction={() => {}}
+                onNeed={() => {}}
+            />,
+        );
+        expect(track()).toHaveClass(styles.intro);
+
+        act(() => vi.advanceTimersByTime(INTRO_TIME));
+        expect(track()).not.toHaveClass(styles.intro);
+    });
+
+    it("doesn't bring in the rows of a list that was there already", () => {
+        const { container } = list();
+
+        expect(container.querySelector(`.${styles.intro}`)).toBeNull();
+    });
+
+    it("marks the list, its rows and its highlight for the motion of the screen", () => {
+        const { scroller, container } = list({ selected: "t1" });
+
+        expect(scroller).toHaveAttribute("data-motion", "list");
+        expect(
+            container.querySelector("[data-motion=cur]"),
+        ).toBeInTheDocument();
+        expect(
+            [...container.querySelectorAll("[data-row]")].map((row) =>
+                row.getAttribute("data-row"),
+            ),
+        ).toEqual(["t0", "t1", "t2"]);
+    });
 });

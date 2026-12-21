@@ -172,6 +172,15 @@
     animation: roar 1.6s ease-out;
 }
 
+/* Taking a letter, the basket dips as the letter pops in. */
+.carrying .basket {
+    animation: gulp 0.38s 0.5s ease-out;
+}
+
+.carrying .letter {
+    animation: catch 0.26s 0.38s cubic-bezier(0.3, 1.4, 0.5, 1) backwards;
+}
+
 /* As the mark of the logo, it is the balloon alone. */
 .mark .letter,
 .mark .fine,
@@ -306,6 +315,19 @@
     100% {
         opacity: 0;
         transform: translate(10px, -14px) scale(1.1);
+    }
+}
+
+@keyframes gulp {
+    35% {
+        transform: scaleY(0.88);
+    }
+}
+
+@keyframes catch {
+    from {
+        opacity: 0;
+        transform: translateY(-40px) scale(0.5);
     }
 }
 

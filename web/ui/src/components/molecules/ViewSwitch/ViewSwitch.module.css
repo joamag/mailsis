@@ -5,6 +5,8 @@
     padding: 3px;
     border-radius: 13px;
     background: var(--hover);
+    view-transition-name: sw;
+    view-transition-class: solid;
 }
 
 .thumb {
@@ -18,6 +20,8 @@
     transition:
         transform var(--glide) var(--spring),
         width var(--glide) var(--spring);
+    view-transition-name: thumb;
+    view-transition-class: solid;
 }
 
 .choice {
@@ -30,6 +34,7 @@
     color: var(--text-quiet);
     font-weight: 500;
     transition: color var(--quick) var(--ease);
+    view-transition-class: solid;
 }
 
 .choice em {

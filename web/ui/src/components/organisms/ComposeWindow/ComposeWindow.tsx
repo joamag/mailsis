@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, Ref } from "react";
 import type { Draft, WindowState } from "../../../state/draft";
 import { messages } from "../../../strings/messages";
 import { Button } from "../../atoms/Button/Button";
@@ -22,6 +22,7 @@ type Props = {
     onSend: () => void;
     onAttach: (files: File[]) => void;
     onDetach: (id: string) => void;
+    ref?: Ref<HTMLElement>;
 };
 
 /**
@@ -51,6 +52,7 @@ export function ComposeWindow({
     onSend,
     onAttach,
     onDetach,
+    ref,
 }: Props) {
     const to = useRef<HTMLInputElement>(null);
     const body = useRef<HTMLTextAreaElement>(null);
@@ -80,6 +82,7 @@ export function ComposeWindow({
                 />
             )}
             <section
+                ref={ref}
                 className={classNames.join(" ")}
                 data-compose
                 aria-label={words.label}

@@ -49,6 +49,16 @@ describe("Balloon", () => {
         expect(container.querySelector("svg")).toHaveClass(styles.roaring);
     });
 
+    it("takes a letter in its basket when asked", () => {
+        const { container, rerender } = render(<Balloon />);
+
+        expect(container.querySelector("svg")).not.toHaveClass(styles.carrying);
+
+        rerender(<Balloon carrying />);
+
+        expect(container.querySelector("svg")).toHaveClass(styles.carrying);
+    });
+
     it("draws itself as the mark of the logo", () => {
         const { container } = render(<Balloon mark />);
 

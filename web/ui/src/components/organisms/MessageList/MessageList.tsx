@@ -47,6 +47,11 @@ type Props = {
 const AHEAD = 8;
 
 /**
+ * How long the first rows take to come in, one after the other, in milliseconds.
+ */
+export const INTRO_TIME = 500;
+
+/**
  * Space above the first row and below the last one.
  */
 const BELOW = 90;
@@ -105,6 +110,7 @@ const ListRow = memo(function ListRow({
         <div
             className={styles.place}
             style={{ transform: `translateY(${top}px)` }}
+            data-row={thread}
         >
             <MessageRow
                 layout={layout}
@@ -168,6 +174,7 @@ export function MessageList({
 }: Props) {
     const scroller = useRef<HTMLDivElement>(null);
     const [view, setView] = useState({ top: 0, height: 800 });
+    const [intro, setIntro] = useState(!ready);
     const height = heightOf(layout, narrow);
     const above = aboveOf(layout);
     const chosen = rows.findIndex((row) => row?.thread === selected);
@@ -192,6 +199,13 @@ export function MessageList({
         observer.observe(element);
         return () => observer.disconnect();
     }, []);
+
+    // The first rows come in one after the other, once
+    useEffect(() => {
+        if (!intro || !ready) return;
+        const timer = window.setTimeout(() => setIntro(false), INTRO_TIME);
+        return () => window.clearTimeout(timer);
+    }, [intro, ready]);
 
     // The rows in view that haven't come yet are asked for
     useEffect(() => {
@@ -235,6 +249,7 @@ export function MessageList({
         <div
             ref={scroller}
             className={[styles.list, styles[layout]].filter(Boolean).join(" ")}
+            data-motion="list"
             tabIndex={-1}
             aria-label={label}
             role="region"
@@ -254,12 +269,17 @@ export function MessageList({
                 )
             ) : (
                 <div
-                    className={styles.track}
+                    className={
+                        intro && ready
+                            ? `${styles.track} ${styles.intro}`
+                            : styles.track
+                    }
                     style={{ height: above + rows.length * height + BELOW }}
                 >
                     {chosen >= 0 && (
                         <i
                             className={styles.highlight}
+                            data-motion="cur"
                             style={{
                                 transform: `translateY(${above + chosen * height}px)`,
                                 height,

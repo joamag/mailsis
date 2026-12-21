@@ -7,10 +7,12 @@ import {
     within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Conversation } from "../../api/types";
+import { FLIGHT_TIME } from "../../components/organisms/Courier/Courier";
 import { DraftProvider } from "../../state/DraftProvider";
 import { MailProvider } from "../../state/MailProvider";
+import { skip } from "../../state/motion";
 import { VIEW_KEY } from "../../state/preferences";
 import { PreferencesProvider } from "../../state/PreferencesProvider";
 import { SessionProvider, useSession } from "../../state/SessionProvider";
@@ -124,6 +126,57 @@ const renderPage = () =>
             </SignedIn>
         </SessionProvider>,
     );
+
+/**
+ * Stands in for the view transitions of the browser: each draws its new
+ * screen a moment after it starts, and ends right after. Returns the moves
+ * the screen made.
+ */
+const transitions = () => {
+    const moves: string[] = [];
+    document.startViewTransition = ((draw: () => void) => {
+        moves.push(document.documentElement.dataset.move ?? "");
+        const drawn = new Promise<void>((resolve) =>
+            setTimeout(() => {
+                draw();
+                resolve();
+            }),
+        );
+        return {
+            ready: drawn,
+            updateCallbackDone: drawn,
+            finished: drawn,
+            skipTransition: () => {},
+        };
+    }) as unknown as typeof document.startViewTransition;
+    return moves;
+};
+
+/**
+ * Lets the balloon fly, keeping its flights.
+ */
+const flights = () => {
+    const made: {
+        options: KeyframeAnimationOptions;
+        animation: { onfinish: (() => void) | null; cancel: () => void };
+    }[] = [];
+    HTMLElement.prototype.animate = function (_, options) {
+        const animation = { onfinish: null, cancel: vi.fn() };
+        made.push({
+            options: options as KeyframeAnimationOptions,
+            animation,
+        });
+        return animation as unknown as Animation;
+    };
+    return made;
+};
+
+afterEach(async () => {
+    skip();
+    await new Promise((resolve) => setTimeout(resolve));
+    Reflect.deleteProperty(document, "startViewTransition");
+    Reflect.deleteProperty(HTMLElement.prototype, "animate");
+});
 
 const subject = () => document.querySelector("article h2")?.textContent ?? "";
 
@@ -343,6 +396,94 @@ describe("MailPage", () => {
         expect(
             requests.filter((request) => request.path === "/api/send"),
         ).toHaveLength(1);
+    });
+
+    it("discards a draft from the compose window, bringing it back with Undo", async () => {
+        server();
+        await opened();
+
+        press("c");
+        fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
+            target: { value: "Fish." },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+
+        expect(
+            screen.queryByRole("region", { name: "New message" }),
+        ).toBeNull();
+        fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+        expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+            "Fish.",
+        );
+    });
+
+    it("pops a reply out into the compose window", async () => {
+        server();
+        await opened();
+
+        press("r");
+        fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), {
+            target: { value: "Fish." },
+        });
+        fireEvent.click(
+            screen.getByRole("button", { name: "Open in the compose window" }),
+        );
+
+        expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+        expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue(
+            "Fish.",
+        );
+    });
+
+    it("shakes the address of a draft sent without one, and sends nothing", async () => {
+        const made = flights();
+        const requests = server();
+        await opened();
+
+        press("c");
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+        expect(screen.getByRole("combobox", { name: "To" })).toHaveAttribute(
+            "aria-invalid",
+            "true",
+        );
+        expect(made).toHaveLength(0);
+        expect(
+            requests.filter((request) => request.path === "/api/send"),
+        ).toEqual([]);
+    });
+
+    it("sends with the balloon, which lands once it is gone, and comes back on Undo", async () => {
+        const made = flights();
+        server({ "POST /api/send/sent-1/undo": () => [200, {}] });
+        await opened();
+        const send = () => {
+            press("c");
+            fireEvent.change(screen.getByRole("combobox", { name: "To" }), {
+                target: { value: "ravi@example.com" },
+            });
+            fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        };
+
+        send();
+        expect(made).toHaveLength(1);
+        expect(made[0].options.duration).toBe(FLIGHT_TIME);
+        expect(made[0].animation.cancel).not.toHaveBeenCalled();
+
+        // Once gone, it lands, and is let go
+        act(() => made[0].animation.onfinish?.());
+        expect(made[0].animation.cancel).toHaveBeenCalledOnce();
+
+        send();
+        expect(made).toHaveLength(2);
+        fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+
+        await waitFor(() =>
+            expect(made[1].animation.cancel).toHaveBeenCalledOnce(),
+        );
+        expect(screen.getByRole("combobox", { name: "To" })).toHaveValue(
+            "ravi@example.com",
+        );
     });
 
     it("answers in place with Reply, and folds the reply with Esc", async () => {
@@ -637,6 +778,53 @@ describe("MailPage", () => {
         expect(app()).toHaveAttribute("data-view", "focus");
         press("2");
         expect(app()).toHaveAttribute("data-view", "split");
+        press("2");
+        expect(app()).toHaveAttribute("data-view", "split");
+    });
+
+    it("moves the screen to each change in a transition, drawn after it starts", async () => {
+        window.localStorage.setItem(VIEW_KEY, "list");
+        const moves = transitions();
+        server();
+        renderPage();
+        await screen.findByText(VIEWS.contract);
+
+        press("Enter");
+        expect(subject()).toBe("");
+        await waitFor(() => expect(subject()).toBe(VIEWS.menu));
+
+        press("j");
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+        press("Escape");
+        await waitFor(() => expect(subject()).toBe(""));
+        press("2");
+        await waitFor(() =>
+            expect(document.querySelector("[data-view]")).toHaveAttribute(
+                "data-view",
+                "split",
+            ),
+        );
+        press("c");
+        expect(
+            await screen.findByRole("region", { name: "New message" }),
+        ).toBeInTheDocument();
+
+        expect(moves).toEqual(["open", "next", "open", "view", "comp"]);
+    });
+
+    it("moves the highlight alone in the list, with nothing open", async () => {
+        window.localStorage.setItem(VIEW_KEY, "list");
+        const moves = transitions();
+        server();
+        renderPage();
+        await screen.findByText(VIEWS.contract);
+
+        press("j");
+
+        expect(
+            screen.getByRole("button", { name: /^Open Can you look/ }),
+        ).toHaveAttribute("aria-current", "true");
+        expect(moves).toEqual([]);
     });
 
     it("opens a conversation over the list in List, and goes back with Esc", async () => {

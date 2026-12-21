@@ -37,6 +37,7 @@
 
 .read {
     display: flex;
+    view-transition-class: solid;
     flex: 1;
     min-height: 0;
     flex-direction: column;
@@ -45,6 +46,8 @@
 
 .mail {
     flex: 1;
+    view-transition-name: pane;
+    view-transition-class: solid;
     min-height: 0;
     padding: 14px max(34px, (100% - 900px) / 2) 90px;
     overflow-y: auto;

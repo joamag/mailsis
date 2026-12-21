@@ -20,6 +20,7 @@ import {
     placeKey,
 } from "./mail";
 import type { MailAction, MailState, Place } from "./mail";
+import { hold, move as transition } from "./motion";
 import { useNarrow } from "./narrow";
 import { usePreferences } from "./PreferencesProvider";
 import { useSession } from "./SessionProvider";
@@ -102,7 +103,11 @@ export function MailProvider({ children }: Props) {
      */
     const send = useCallback((action: MailAction) => {
         latest.current = mailReducer(latest.current, action);
-        dispatch(action);
+        // Inside a move, the screen draws it in its transition
+        const held = hold(() =>
+            dispatch({ type: "restore", state: latest.current }),
+        );
+        if (!held) dispatch(action);
     }, []);
 
     /**
@@ -162,7 +167,14 @@ export function MailProvider({ children }: Props) {
                 offset: 0,
                 limit: PAGE_SIZE,
             }).then(
-                (page) => send({ type: "refresh", key, page }),
+                (page) => {
+                    // New mail slides in, and the rest is drawn at once
+                    const action: MailAction = { type: "refresh", key, page };
+                    if (!mailReducer(latest.current, action).fresh.length) {
+                        return send(action);
+                    }
+                    transition(() => send(action), { move: "arrive" });
+                },
                 (failure) => refused(failure),
             );
             recount();
@@ -173,14 +185,16 @@ export function MailProvider({ children }: Props) {
         return () => source.close();
     }, [recount, refused, send]);
 
-    // The conversation that shows, and its neighbours, are read ahead of time
+    // The conversation that shows, or the chosen one, and its neighbours,
+    // are read ahead of time, so that one opens with its email there
+    const anchor = current ?? state.selected;
     useEffect(() => {
-        if (!current) return;
+        if (!anchor) return;
         const { rows, place } = latest.current;
         const trash = place.folder === "trash";
-        const index = rows.findIndex((row) => row?.thread === current);
+        const index = rows.findIndex((row) => row?.thread === anchor);
         const wanted = [
-            current,
+            anchor,
             rows[index + 1]?.thread,
             rows[index - 1]?.thread,
         ];
@@ -208,7 +222,7 @@ export function MailProvider({ children }: Props) {
                 },
             );
         }
-    }, [current, views, refused]);
+    }, [anchor, views, refused]);
 
     /**
      * Marks a conversation as read, when it is unread.
@@ -270,7 +284,10 @@ export function MailProvider({ children }: Props) {
                     tell({
                         text: back ? messages.mail.movedToInbox : text,
                         undo: () => {
-                            send({ type: "restore", state: before });
+                            transition(
+                                () => send({ type: "restore", state: before }),
+                                { move: "leave" },
+                            );
                             api.update(ids, { folder: original }).then(
                                 recount,
                                 (failure) =>

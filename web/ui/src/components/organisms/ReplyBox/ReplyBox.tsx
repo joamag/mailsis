@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import type { Ref } from "react";
 import type { Draft, Mode } from "../../../state/draft";
 import { messages } from "../../../strings/messages";
 import { Avatar } from "../../atoms/Avatar/Avatar";
@@ -35,6 +36,7 @@ type Props = {
     onSend: () => void;
     onPop: () => void;
     onDiscard: () => void;
+    ref?: Ref<HTMLElement>;
 };
 
 const MODES: Mode[] = ["reply", "all", "forward"];
@@ -60,6 +62,7 @@ export function ReplyBox({
     onSend,
     onPop,
     onDiscard,
+    ref,
 }: Props) {
     const body = useRef<HTMLTextAreaElement>(null);
     const to = useRef<HTMLInputElement>(null);
@@ -126,7 +129,8 @@ export function ReplyBox({
     const mode = draft.mode ?? "reply";
     return (
         <section
-            className={styles.box}
+            ref={ref}
+            className={`${styles.box} ${styles.writing}`}
             data-reply
             aria-label={words.modes[mode]}
             onKeyDown={(event) => {

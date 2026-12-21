@@ -107,6 +107,7 @@ describe("mailReducer", () => {
         expect(threads(state)).toEqual(["a", "b", "c", "d"]);
         expect(state.ready).toBe(true);
         expect(state.selected).toBe("a");
+        expect(state.fresh).toEqual([]);
     });
 
     it("keeps holes for the rows of pages that haven't come", () => {
@@ -202,7 +203,7 @@ describe("mailReducer", () => {
         expect(state.selected).toBe("b");
     });
 
-    it("chooses the first row of a refresh when none was chosen", () => {
+    it("chooses the first row of a refresh when none was chosen, with nothing new yet", () => {
         const state = mailReducer(initialMail(), {
             type: "refresh",
             key: KEY,

@@ -25,6 +25,10 @@ type Props = {
      * Draws it as the mark of the logo: no letter, no flame and no details.
      */
     mark?: boolean;
+    /**
+     * Takes a letter in its basket: the basket dips, and the letter pops in.
+     */
+    carrying?: boolean;
 };
 
 const ENVELOPE =
@@ -85,11 +89,13 @@ export function Balloon({
     gaze,
     roaring = false,
     mark = false,
+    carrying = false,
 }: Props) {
     const clip = `balloon${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
     const classNames = [styles.balloon, styles[mood]];
     if (roaring) classNames.push(styles.roaring);
     if (mark) classNames.push(styles.mark);
+    if (carrying) classNames.push(styles.carrying);
 
     return (
         <svg

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { api, fileUrl } from "../../api/client";
 import type { FileView, MessageView } from "../../api/types";
 import { EmptyState } from "../../components/organisms/EmptyState/EmptyState";
 import { ComposeWindow } from "../../components/organisms/ComposeWindow/ComposeWindow";
 import { Conversation } from "../../components/organisms/Conversation/Conversation";
+import { Courier, pickupOf } from "../../components/organisms/Courier/Courier";
 import { Header } from "../../components/organisms/Header/Header";
 import { MessageList } from "../../components/organisms/MessageList/MessageList";
 import type { RowAction } from "../../components/organisms/MessageList/MessageList";
@@ -21,11 +23,14 @@ import {
     peopleOf,
     written,
 } from "../../state/draft";
-import type { Mode } from "../../state/draft";
+import type { Mode, WindowState } from "../../state/draft";
 import { useDraft } from "../../state/DraftProvider";
 import { useKeys } from "../../state/keys";
+import type { Place } from "../../state/mail";
 import { useMail } from "../../state/MailProvider";
+import { listen, morph, move, skip } from "../../state/motion";
 import { useNarrow } from "../../state/narrow";
+import type { View } from "../../state/preferences";
 import { usePreferences } from "../../state/PreferencesProvider";
 import { useSession } from "../../state/SessionProvider";
 import { shownTheme } from "../../state/theme";
@@ -70,6 +75,13 @@ export function MailPage() {
     }>();
     const search = useRef<HTMLInputElement>(null);
     const rest = useRef<number>(undefined);
+    const sheet = useRef<HTMLElement>(null);
+    const box = useRef<HTMLElement>(null);
+    const [flight, setFlight] = useState<{
+        id: number;
+        from: { left: number; width: number };
+        recalled: number;
+    }>();
 
     const { place, rows, ready, selected, open, info, counts, fresh } =
         mail.state;
@@ -91,6 +103,104 @@ export function MailPage() {
         }
     }, [mail.conversation, drafting]);
 
+    // A press while the screen moves ends the move, and goes to what is under it
+    useEffect(() => listen(), []);
+
+    /**
+     * Opens a conversation over the list, its row growing into the email.
+     */
+    const openFrom = (thread: string) =>
+        move(() => mail.open(thread), { move: "open", from: thread });
+
+    /**
+     * Goes back to the list, the email going back into its row.
+     */
+    const back = () => move(() => mail.open(null), { move: "open", to: open });
+
+    /**
+     * Moves to the next or the previous conversation. The text of an email
+     * that shows comes from below or from above, while in the list the
+     * highlight moves alone.
+     */
+    const step = (delta: number) => {
+        if (!current) return mail.step(delta);
+        move(() => mail.step(delta), { move: delta > 0 ? "next" : "prev" });
+    };
+
+    /**
+     * Moves a conversation out of the list, the rows below making room.
+     */
+    const leave = (change: () => void) => move(change, { move: "leave" });
+
+    const changeView = (next: View) => {
+        if (next !== preferences.view) {
+            move(() => preferences.setView(next), { move: "view" });
+        }
+    };
+
+    const changeSidebar = (on: boolean) =>
+        move(() => preferences.setSidebar(on), { move: "side" });
+
+    const go = (to: Place) => move(() => mail.go(to), { move: "swap" });
+
+    const compose: typeof drafting.compose = (fields) =>
+        move(() => drafting.compose(fields), { move: "comp" });
+
+    const discard = () => move(drafting.discard, { move: "comp" });
+
+    /**
+     * Changes the size of the compose window. To and from the middle of the
+     * screen it moves its real edges in a spring, and it folds otherwise.
+     */
+    const reshape = (next: WindowState) => {
+        if (next !== "big" && shape !== "big") {
+            return move(() => drafting.setWindow(next), { move: "comp" });
+        }
+        const from = sheet.current?.getBoundingClientRect();
+        skip();
+        flushSync(() => drafting.setWindow(next));
+        if (sheet.current) morph(sheet.current, from);
+    };
+
+    /**
+     * Moves the reply into the compose window, which grows out of the box.
+     */
+    const pop = () => {
+        const from = box.current?.getBoundingClientRect();
+        skip();
+        flushSync(() => drafting.pop());
+        if (sheet.current) morph(sheet.current, from);
+    };
+
+    /**
+     * Sends the draft. Its window folds into the basket of the balloon,
+     * which carries it away while the user is already back at work.
+     */
+    const sendDraft = () => {
+        const from = (
+            draft?.inline ? box : sheet
+        ).current?.getBoundingClientRect();
+        const fold = from && {
+            from,
+            x: pickupOf(from.left, from.width, window.innerWidth),
+            y: window.innerHeight - 86,
+        };
+        let sent = false;
+        move(
+            () => {
+                sent = drafting.send();
+            },
+            { move: "send", fold },
+        );
+        if (sent && from) {
+            setFlight({
+                id: Date.now(),
+                from: { left: from.left, width: from.width },
+                recalled: drafting.recalled,
+            });
+        }
+    };
+
     // The email a reply answers, of the conversation that shows
     const answered =
         mail.conversation && answeredOf(mail.conversation, me.address);
@@ -102,7 +212,7 @@ export function MailPage() {
         if (mail.conversation) return drafting.reply(mode, mail.conversation);
         if (!selected) return;
         wanted.current = mode;
-        mail.open(selected);
+        openFrom(selected);
     };
 
     // The people of the mailbox, whom the address fields suggest
@@ -143,32 +253,32 @@ export function MailPage() {
     const act = (thread: string, action: RowAction) => {
         if (action === "open") {
             if (view === "split") mail.select(thread);
-            else mail.open(thread);
+            else openFrom(thread);
         } else if (action === "star") mail.toggleStar(thread);
-        else if (action === "archive") mail.archive(thread);
-        else if (action === "later") mail.later(thread);
+        else if (action === "archive") leave(() => mail.archive(thread));
+        else if (action === "later") leave(() => mail.later(thread));
         else mail.toggleRead(thread);
     };
 
     useKeys({
-        j: () => mail.step(1),
-        ArrowDown: () => mail.step(1),
-        k: () => mail.step(-1),
-        ArrowUp: () => mail.step(-1),
+        j: () => step(1),
+        ArrowDown: () => step(1),
+        k: () => step(-1),
+        ArrowUp: () => step(-1),
         Enter: () => {
-            if (!open && selected && view !== "split") mail.open(selected);
+            if (!open && selected && view !== "split") openFrom(selected);
         },
-        e: () => mail.archive(),
-        l: () => mail.later(),
+        e: () => leave(() => mail.archive()),
+        l: () => leave(() => mail.later()),
         s: () => mail.toggleStar(),
-        "#": () => mail.trash(),
+        "#": () => leave(() => mail.trash()),
         v: () => showRaw(),
-        b: () => !narrow && preferences.setSidebar(!sided),
-        "1": () => preferences.setView("list"),
-        "2": () => preferences.setView("split"),
-        "3": () => preferences.setView("focus"),
+        b: () => !narrow && changeSidebar(!sided),
+        "1": () => changeView("list"),
+        "2": () => changeView("split"),
+        "3": () => changeView("focus"),
         "/": () => search.current?.focus(),
-        c: () => drafting.compose(),
+        c: () => compose(),
         r: () => respond("reply"),
         a: () => respond("all"),
         f: () => respond("forward"),
@@ -188,7 +298,7 @@ export function MailPage() {
             }
             // The maximised window goes back to the corner
             if (draft && !draft.inline && shape === "big")
-                return drafting.setWindow("open");
+                return reshape("open");
             // The draft being typed is minimised, never discarded
             if (
                 draft &&
@@ -196,16 +306,15 @@ export function MailPage() {
                 shape === "open" &&
                 target?.closest("[data-compose]")
             ) {
-                return drafting.setWindow("small");
+                return reshape("small");
             }
-            if (open && view !== "split") return mail.open(null);
+            if (open && view !== "split") return back();
             if (place.query) {
                 setQuery("");
-                mail.go({ folder: place.folder, query: "" });
+                go({ folder: place.folder, query: "" });
                 return;
             }
-            if (draft && !draft.inline && shape === "open")
-                drafting.setWindow("small");
+            if (draft && !draft.inline && shape === "open") reshape("small");
         },
     });
 
@@ -236,8 +345,8 @@ export function MailPage() {
                     narrow={narrow}
                     query={query}
                     searchRef={search}
-                    onSidebar={() => preferences.setSidebar(!sided)}
-                    onView={preferences.setView}
+                    onSidebar={() => changeSidebar(!sided)}
+                    onView={changeView}
                     onSearch={searchFor}
                     onClearSearch={() => searchFor("")}
                 />
@@ -249,14 +358,14 @@ export function MailPage() {
                     searching={!!place.query}
                     counts={counts}
                     dark={shownTheme() === "dark"}
-                    onCompose={() => drafting.compose()}
+                    onCompose={() => compose()}
                     onFolder={(folder) => {
                         setQuery("");
-                        mail.go({ folder, query: "" });
+                        go({ folder, query: "" });
                     }}
                     onKind={(kind) => {
                         setQuery("");
-                        mail.go({ folder: "inbox", kind, query: "" });
+                        go({ folder: "inbox", kind, query: "" });
                     }}
                     onTheme={preferences.toggleTheme}
                     onSignOut={signOut}
@@ -296,14 +405,14 @@ export function MailPage() {
                                 ? { index: index + 1, total: rows.length }
                                 : undefined
                         }
-                        onBack={() => mail.open(null)}
-                        onArchive={() => mail.archive()}
-                        onLater={() => mail.later()}
+                        onBack={back}
+                        onArchive={() => leave(() => mail.archive())}
+                        onLater={() => leave(() => mail.later())}
                         onRead={() => mail.toggleRead()}
                         onStar={() => mail.toggleStar()}
-                        onTrash={() => mail.trash()}
-                        onPrevious={() => mail.step(-1)}
-                        onNext={() => mail.step(1)}
+                        onTrash={() => leave(() => mail.trash())}
+                        onPrevious={() => step(-1)}
+                        onNext={() => step(1)}
                         onReply={() => respond("reply")}
                     />
                 )
@@ -325,7 +434,7 @@ export function MailPage() {
                             (each) => each.thread === current,
                         )}
                         onEditAgain={(message) =>
-                            drafting.compose({
+                            compose({
                                 to: message.to
                                     .map((person) =>
                                         written(person.name, person.address),
@@ -343,6 +452,7 @@ export function MailPage() {
                         }
                         after={
                             <ReplyBox
+                                ref={box}
                                 me={me}
                                 who={nameOf(answered.from)}
                                 others={othersOf(answered, me.address).map(
@@ -358,9 +468,9 @@ export function MailPage() {
                                 people="people"
                                 onReply={respond}
                                 onChange={drafting.change}
-                                onSend={drafting.send}
-                                onPop={drafting.pop}
-                                onDiscard={drafting.discard}
+                                onSend={sendDraft}
+                                onPop={pop}
+                                onDiscard={discard}
                             />
                         }
                     />
@@ -396,16 +506,24 @@ export function MailPage() {
                     </datalist>
                     {draft && !draft.inline && (
                         <ComposeWindow
+                            ref={sheet}
                             draft={draft}
                             window={shape}
                             invalid={invalid}
                             people="people"
                             onChange={drafting.change}
-                            onWindow={drafting.setWindow}
-                            onDiscard={drafting.discard}
-                            onSend={drafting.send}
+                            onWindow={reshape}
+                            onDiscard={discard}
+                            onSend={sendDraft}
                             onAttach={drafting.attach}
                             onDetach={drafting.detach}
+                        />
+                    )}
+                    {flight?.recalled === drafting.recalled && (
+                        <Courier
+                            key={flight.id}
+                            from={flight.from}
+                            onDone={() => setFlight(undefined)}
                         />
                     )}
                     {raw && (

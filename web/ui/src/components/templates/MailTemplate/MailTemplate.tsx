@@ -77,6 +77,7 @@ export function MailTemplate({
                     </section>
                     <article
                         className={styles.read}
+                        data-motion="read"
                         aria-label={readingLabel}
                         hidden={view !== "split" && !reading}
                     >

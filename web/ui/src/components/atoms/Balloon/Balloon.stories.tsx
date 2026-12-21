@@ -64,3 +64,10 @@ export const Roaring: Story = {
 export const Mark: Story = {
     args: { mark: true },
 };
+
+/**
+ * Carrying a letter away, as when an email is sent.
+ */
+export const Carrying: Story = {
+    args: { carrying: true, roaring: true },
+};

@@ -168,9 +168,14 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
                 rows,
                 ready: true,
                 selected: state.selected ?? rows[0]?.thread ?? null,
-                fresh: action.page.conversations
-                    .filter((conversation) => !known.has(conversation.thread))
-                    .map((conversation) => conversation.thread),
+                // Before the first page came, nothing is new
+                fresh: state.ready
+                    ? action.page.conversations
+                          .filter(
+                              (conversation) => !known.has(conversation.thread),
+                          )
+                          .map((conversation) => conversation.thread)
+                    : [],
             };
         }
         case "select":

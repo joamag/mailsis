@@ -59,6 +59,7 @@ export function ViewSwitch({
                     key={each}
                     type="button"
                     className={styles.choice}
+                    style={{ viewTransitionName: `sw-${each}` }}
                     aria-pressed={each === view}
                     title={`${labels[each]}, key ${keys[each]}`}
                     onClick={() => onChange(each)}

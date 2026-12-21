@@ -1,5 +1,7 @@
 .sidebar {
     display: flex;
+    view-transition-name: side;
+    view-transition-class: solid;
     flex: 0 0 226px;
     flex-direction: column;
     gap: 2px;

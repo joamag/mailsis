@@ -1,0 +1,8 @@
+.courier {
+    position: fixed;
+    bottom: 14px;
+    left: 0;
+    z-index: 26;
+    width: 96px;
+    pointer-events: none;
+}

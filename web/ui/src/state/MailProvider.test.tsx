@@ -172,17 +172,20 @@ describe("MailProvider", () => {
         ).toHaveLength(0);
     });
 
-    it("shows nothing over the list in List until a conversation opens", async () => {
+    it("reads the chosen conversation ahead in List, showing nothing until one opens", async () => {
         window.localStorage.setItem(VIEW_KEY, "list");
         const requests = server();
         await ready();
 
         expect(text("chosen")).toBe("a null null");
-        expect(
-            requests.some((request) =>
-                request.path.startsWith("/api/conversations/"),
-            ),
-        ).toBe(false);
+        await waitFor(() =>
+            expect(
+                requests
+                    .map((request) => request.path)
+                    .filter((path) => path.startsWith("/api/conversations/")),
+            ).toEqual(["/api/conversations/a", "/api/conversations/b"]),
+        );
+        expect(text("shown")).toBe("");
 
         act(() => kept.mail!.open("b"));
 
@@ -669,6 +672,21 @@ describe("MailProvider", () => {
         unmount();
 
         expect(source.closed).toBe(true);
+    });
+
+    it("draws a push without new email at once", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        let inbox = [conversation("a"), conversation("b")];
+        server({ "GET /api/conversations": () => [200, page(inbox)] });
+        renderProvider();
+        await waitFor(() => expect(text("flags")).toBe(","));
+
+        inbox = [conversation("a", { unread: true }), conversation("b")];
+        act(() => FakeEventSource.sources[0].emit("mail"));
+
+        await waitFor(() => expect(text("flags")).toBe("u,"));
+        expect(text("fresh")).toBe("");
     });
 
     it("signs out when a push finds the session ended", async () => {

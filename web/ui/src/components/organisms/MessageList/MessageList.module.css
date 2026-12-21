@@ -22,6 +22,28 @@
     top: 0;
     right: 0;
     left: 0;
+    view-transition-class: solid row;
+}
+
+/* The first rows come in one after the other. */
+.intro .place > * {
+    animation: rise 0.3s var(--ease) backwards;
+}
+
+.intro .place:nth-of-type(2) > * {
+    animation-delay: 25ms;
+}
+
+.intro .place:nth-of-type(3) > * {
+    animation-delay: 50ms;
+}
+
+.intro .place:nth-of-type(4) > * {
+    animation-delay: 75ms;
+}
+
+.intro .place:nth-of-type(n + 5) > * {
+    animation-delay: 100ms;
 }
 
 .focus .place {
@@ -35,6 +57,7 @@
     right: 0;
     left: 0;
     background: var(--selected);
+    view-transition-class: solid;
     transition: transform var(--highlight) cubic-bezier(0.3, 1.3, 0.5, 1);
 }
 
@@ -46,4 +69,11 @@
 .none {
     padding: 14px 36px;
     color: var(--text-quiet);
+}
+
+@keyframes rise {
+    from {
+        opacity: 0;
+        transform: translateY(16px);
+    }
 }

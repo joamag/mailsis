@@ -13,7 +13,8 @@
     box-shadow:
         0 8px 50px var(--shade),
         0 0 0 1px var(--line);
-    animation: rise var(--glide) var(--ease);
+    view-transition-name: comp;
+    view-transition-class: solid;
 }
 
 .window header {
@@ -169,13 +170,6 @@
 
     .window footer small {
         display: none;
-    }
-}
-
-@keyframes rise {
-    from {
-        opacity: 0;
-        transform: translateY(60%);
     }
 }
 

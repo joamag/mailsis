@@ -1,5 +1,6 @@
 /* Base rules shared by the app and Storybook. */
 @import "./tokens.css";
+@import "./motion.css";
 
 *,
 *::before,

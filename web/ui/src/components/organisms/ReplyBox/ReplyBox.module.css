@@ -13,6 +13,12 @@
     min-width: 0;
 }
 
+/* Open, it moves on its own, as when it is sent. */
+.writing {
+    view-transition-name: write;
+    view-transition-class: solid;
+}
+
 /* Folded, it is a field like the search field, with its key. */
 .field {
     display: flex;

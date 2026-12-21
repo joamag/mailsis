@@ -61,6 +61,7 @@ function Probe() {
                     .join(",")}
             </output>
             <output data-testid="toast">{toasting.toast?.text ?? ""}</output>
+            <output data-testid="recalled">{drafting.recalled}</output>
         </>
     );
 }
@@ -547,6 +548,7 @@ describe("DraftProvider", () => {
 
         expect(text("draft")).toMatch(/^inline reply .* \[Fish\.\]$/);
         expect(text("pending")).toBe("");
+        expect(text("recalled")).toBe("1");
         expect(made(requests, "POST", "/api/send/sent-1/undo")).toHaveLength(1);
     });
 
@@ -583,6 +585,7 @@ describe("DraftProvider", () => {
 
         expect(text("draft")).toBe("docked new [] [Another.]");
         expect(text("toast")).toBe(messages.compose.held);
+        expect(text("recalled")).toBe("0");
         expect(made(requests, "POST", "/api/send/sent-1/undo")).toEqual([]);
     });
 
@@ -641,6 +644,7 @@ describe("DraftProvider", () => {
             await waitFor(() => expect(text("toast")).toBe(toast));
             expect(text("draft")).toMatch(/^inline reply .* \[Fish\.\]$/);
             expect(text("pending")).toBe("");
+            expect(text("recalled")).toBe("1");
         },
     );
 

@@ -32,6 +32,7 @@ import type {
     WindowState,
 } from "./draft";
 import { useMail } from "./MailProvider";
+import { hold } from "./motion";
 import { useSession } from "./SessionProvider";
 import { useToast } from "./ToastProvider";
 
@@ -59,6 +60,11 @@ export type Pending = {
 type Drafting = {
     state: DraftState;
     pending: Pending[];
+    /**
+     * Counts the emails sent and taken back, by Undo or by the server, so
+     * that the balloon carrying one comes back at once.
+     */
+    recalled: number;
     /**
      * Starts a new email in the compose window, or brings back the draft
      * that has text, as there is one draft at a time.
@@ -113,6 +119,7 @@ export const whomOf = (draft: Draft) => {
 export function DraftProvider({ children }: Props) {
     const [state, dispatch] = useReducer(draftReducer, undefined, initialDraft);
     const [pending, setPending] = useState<Pending[]>([]);
+    const [recalled, setRecalled] = useState(0);
     const { user } = useSession();
     const { current } = useMail();
     const { tell } = useToast();
@@ -126,7 +133,11 @@ export function DraftProvider({ children }: Props) {
      */
     const send = useCallback((action: DraftAction) => {
         latest.current = draftReducer(latest.current, action);
-        dispatch(action);
+        // Inside a move, the screen draws it in its transition
+        const held = hold(() =>
+            dispatch({ type: "restore", state: latest.current }),
+        );
+        if (!held) dispatch(action);
     }, []);
 
     // The draft kept on the server comes back, minimised, as the app opens
@@ -211,6 +222,7 @@ export function DraftProvider({ children }: Props) {
         return {
             state,
             pending,
+            recalled,
             compose: (fields) => {
                 const draft = latest.current.draft;
                 if (!fields && draft) {
@@ -305,6 +317,7 @@ export function DraftProvider({ children }: Props) {
                             undo: () => {
                                 // The draft being written is never lost: the email goes
                                 if (!restore(before)) return held();
+                                setRecalled((count) => count + 1);
                                 setPending((kept) =>
                                     kept.filter((each) => each.id !== id),
                                 );
@@ -320,6 +333,7 @@ export function DraftProvider({ children }: Props) {
                             kept.filter((each) => each !== shown),
                         );
                         restore(before);
+                        setRecalled((count) => count + 1);
                         tell({
                             text:
                                 failure instanceof ApiError &&
@@ -372,7 +386,7 @@ export function DraftProvider({ children }: Props) {
                 api.dropUpload(id).catch(() => undefined);
             },
         };
-    }, [state, pending, send, tell, user]);
+    }, [state, pending, recalled, send, tell, user]);
 
     return <DraftContext value={drafting}>{children}</DraftContext>;
 }
