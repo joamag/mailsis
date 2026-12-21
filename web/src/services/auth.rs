@@ -96,6 +96,7 @@ pub async fn sign_in(
     let token = random_token();
     let csrf = random_token();
     let expires = now + SESSION_DAYS * 24 * 60 * 60 * 1000;
+    let credential = credential(state, &token, address).ok_or(ApiError::BadRequest("wrong"))?;
     state.data.sessions.delete_expired(now).await?;
     state
         .data
@@ -104,6 +105,7 @@ pub async fn sign_in(
             token: digest(&token),
             address: address.to_string(),
             csrf: csrf.clone(),
+            credential,
             created: now,
             expires,
         })
@@ -119,20 +121,31 @@ pub async fn sign_in(
     })
 }
 
-/// Returns the session of a token, and ends it when it expired.
+/// Returns the session of a token, and ends it when it expired, when its
+/// user is gone, or when the credentials of its user changed since.
 pub async fn session_of(state: &SharedState, token: &str) -> Result<SessionRecord, ApiError> {
-    let token = digest(token);
+    let digested = digest(token);
     let record = state
         .data
         .sessions
-        .find(&token)
+        .find(&digested)
         .await?
         .ok_or(ApiError::Unauthorized)?;
-    if record.expires <= Utc::now().timestamp_millis() {
-        state.data.sessions.delete(&token).await?;
+    let current = credential(state, token, &record.address)
+        .is_some_and(|credential| constant_eq(credential.as_bytes(), record.credential.as_bytes()));
+    if record.expires <= Utc::now().timestamp_millis() || !current {
+        state.data.sessions.delete(&digested).await?;
         return Err(ApiError::Unauthorized);
     }
     Ok(record)
+}
+
+/// Returns the digest of a session token with the fingerprint of the
+/// credentials of `address`, or nothing when the user is gone, so that a
+/// copy of the database, without the tokens, tells nothing of them.
+fn credential(state: &SharedState, token: &str, address: &str) -> Option<String> {
+    let fingerprint = state.auth.fingerprint(address).ok().flatten()?;
+    Some(digest(&format!("{token}:{fingerprint}")))
 }
 
 /// Ends the session of `address`, by the digest of its token.
@@ -331,6 +344,72 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(row.try_get::<i64, _>(0).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_session_of_changed() {
+        let app = TestApp::new().await;
+        let signed = sign_in(&app.state, "nora@example.com", "secret", None)
+            .await
+            .unwrap();
+        assert!(session_of(&app.state, &signed.token).await.is_ok());
+
+        // A session opened before the password changed is ended
+        sqlx::query("UPDATE sessions SET credential = 'older'")
+            .execute(app.state.mailbox.database().pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            session_of(&app.state, &signed.token).await,
+            Err(ApiError::Unauthorized)
+        ));
+        assert!(app
+            .state
+            .data
+            .sessions
+            .find(&digest(&signed.token))
+            .await
+            .unwrap()
+            .is_none());
+
+        // And so is one of a user who is gone
+        app.state
+            .data
+            .sessions
+            .create(&SessionRecord {
+                token: digest("gone"),
+                address: "gone@example.com".to_string(),
+                csrf: "csrf".to_string(),
+                credential: "any".to_string(),
+                created: 0,
+                expires: i64::MAX,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            session_of(&app.state, "gone").await,
+            Err(ApiError::Unauthorized)
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_credential() {
+        let app = TestApp::new().await;
+        let first = credential(&app.state, "a", "nora@example.com").unwrap();
+        assert_eq!(first.len(), 64);
+        assert_eq!(
+            credential(&app.state, "a", "nora@example.com").unwrap(),
+            first
+        );
+        assert_ne!(
+            credential(&app.state, "b", "nora@example.com").unwrap(),
+            first
+        );
+        assert_ne!(
+            credential(&app.state, "a", "ravi@example.com").unwrap(),
+            first
+        );
+        assert_eq!(credential(&app.state, "a", "gone@example.com"), None);
     }
 
     #[tokio::test]

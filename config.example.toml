@@ -155,6 +155,7 @@ database = "sqlite://mailbox/mailsis.db?mode=rwc"   # Or "mysql://..." or "postg
 host = "127.0.0.1"             # Address to bind
 port = 8080                    # Port to listen on
 ui = "web/ui/dist"             # The built interface (npm run build in web/ui)
+trusted_proxies = []           # Proxies whose X-Forwarded-For and -Proto are trusted
 
 # [web.tls]
 # cert = "certs/server.cert.pem"

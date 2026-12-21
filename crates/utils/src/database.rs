@@ -177,6 +177,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
                 token VARCHAR(64) NOT NULL, \
                 address VARCHAR(255) NOT NULL, \
                 csrf VARCHAR(64) NOT NULL, \
+                credential VARCHAR(64) NOT NULL, \
                 created BIGINT NOT NULL, \
                 expires BIGINT NOT NULL, \
                 PRIMARY KEY (token))",

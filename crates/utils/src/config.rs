@@ -235,6 +235,11 @@ pub struct WebConfig {
     /// Certificate and key to serve HTTPS, plain HTTP when absent.
     #[serde(default)]
     pub tls: Option<TlsConfig>,
+
+    /// Addresses of the proxies in front of the server, whose
+    /// `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted.
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Default for WebConfig {
@@ -244,6 +249,7 @@ impl Default for WebConfig {
             port: default_web_port(),
             ui: default_web_ui(),
             tls: None,
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -691,6 +697,7 @@ type = "receipts"
 host = "0.0.0.0"
 port = 8443
 ui = "/srv/mailsis/ui"
+trusted_proxies = ["127.0.0.1", "::1"]
 
 [web.tls]
 cert = "my/cert.pem"
@@ -699,6 +706,7 @@ cert = "my/cert.pem"
         assert_eq!(config.web.host, "0.0.0.0");
         assert_eq!(config.web.port, 8443);
         assert_eq!(config.web.ui, "/srv/mailsis/ui");
+        assert_eq!(config.web.trusted_proxies, vec!["127.0.0.1", "::1"]);
         let tls = config.web.tls.unwrap();
         assert_eq!(tls.cert, "my/cert.pem");
         assert_eq!(tls.key, "certs/server.key.pem");
@@ -750,6 +758,7 @@ type = "spam"
         assert_eq!(config.web.port, 8080);
         assert_eq!(config.web.ui, "web/ui/dist");
         assert!(config.web.tls.is_none());
+        assert!(config.web.trusted_proxies.is_empty());
         assert!(config.delivery.local_domains.is_empty());
         assert_eq!(config.delivery.hold, 6);
         assert_eq!(config.delivery.retries, vec![60, 300, 900, 1800, 3600]);

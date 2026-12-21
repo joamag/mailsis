@@ -199,6 +199,7 @@ It serves the interface built in `web/ui/dist` and its API, and signs users in w
 | `web.port` | `8080` | `WEB_PORT` | Port to listen on |
 | `web.ui` | `web/ui/dist` | | The built interface |
 | `web.tls` | | | Certificate and key to serve HTTPS, plain HTTP without them |
+| `web.trusted_proxies` | `[]` | | Addresses of the proxies in front, whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted |
 | `mailbox.database` | `sqlite://mailbox/mailsis.db?mode=rwc` | | SQLite, or MySQL and PostgreSQL with the `mysql` and `postgres` features |
 
 Emails written in the interface wait 6 seconds before they leave, so that they can be undone. Recipients of the local domains are delivered through the routing rules, like any email the SMTP server takes in, and the others go to the mail servers of their domain, over `STARTTLS` when offered, and signed with DKIM when `[delivery.dkim]` names a key. A delivery that fails is tried again for up to 3 days, and the interface tells where each email stands. See `[delivery]` in `config.example.toml` for every option.

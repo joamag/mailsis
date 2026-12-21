@@ -11,7 +11,13 @@ mod data;
 mod routes;
 mod services;
 
-use std::{collections::HashSet, error::Error, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashSet,
+    error::Error,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use axum::{extract::ConnectInfo, http::Request};
 use hyper::body::Incoming;
@@ -134,6 +140,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
             MessageAuthenticator::new_cloudflare_tls()
         })
         .ok();
+    let proxies = config
+        .web
+        .trusted_proxies
+        .iter()
+        .map(|proxy| proxy.parse::<IpAddr>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            error!(error = %error, "Invalid address in web.trusted_proxies");
+            error
+        })?;
     let state = Arc::new(AppState {
         data: Data::new(database.clone()),
         mailbox: Mailbox::new(database, storage, rules),
@@ -163,6 +179,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         },
         root: mailbox_path.clone(),
         secure: config.web.tls.is_some(),
+        proxies,
     });
 
     // Held emails are released when their time comes, and delivered after

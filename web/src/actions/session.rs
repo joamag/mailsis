@@ -28,6 +28,12 @@ pub const COOKIE: &str = "mailsis_session";
 /// Header that carries the CSRF token of the session.
 pub const CSRF_HEADER: &str = "x-mailsis-csrf";
 
+/// Header where proxies add the address of the client they forward.
+const FORWARDED_FOR: &str = "x-forwarded-for";
+
+/// Header where a proxy tells the protocol its client used.
+const FORWARDED_PROTO: &str = "x-forwarded-proto";
+
 /// A signed-in user, taken from the session cookie of a request.
 ///
 /// Requests other than `GET` and `HEAD` are refused unless they carry the
@@ -74,20 +80,75 @@ impl FromRequestParts<SharedState> for Session {
     }
 }
 
-/// The address of the client of a request, when the server knows it.
+/// The address of the client of a request, when the server knows it, as
+/// forwarded by a trusted proxy in front of the server.
 pub struct ClientIp(pub Option<IpAddr>);
 
-impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+impl FromRequestParts<SharedState> for ClientIp {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(ClientIp(
-            parts
-                .extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|ConnectInfo(address)| address.ip()),
-        ))
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &SharedState,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(ClientIp(peer(parts).map(|peer| {
+            client_of(peer, &parts.headers, &state.proxies)
+        })))
     }
+}
+
+/// Whether a request reached the server over HTTPS: always when the server
+/// serves HTTPS itself, and when a trusted proxy in front of it says so.
+pub struct Secure(pub bool);
+
+impl FromRequestParts<SharedState> for Secure {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &SharedState,
+    ) -> Result<Self, Self::Rejection> {
+        let proxied = peer(parts).is_some_and(|peer| state.proxies.contains(&peer));
+        let https = parts
+            .headers
+            .get(FORWARDED_PROTO)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+        Ok(Secure(state.secure || (proxied && https)))
+    }
+}
+
+/// Returns the address that the connection of a request comes from.
+fn peer(parts: &Parts) -> Option<IpAddr> {
+    parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip())
+}
+
+/// Returns the client of a request whose connection comes from `peer`:
+/// when `peer` is a trusted proxy, the last address of `X-Forwarded-For`
+/// that isn't one too, as anyone else could write the addresses before it,
+/// and `peer` itself otherwise.
+fn client_of(peer: IpAddr, headers: &HeaderMap, proxies: &[IpAddr]) -> IpAddr {
+    if !proxies.contains(&peer) {
+        return peer;
+    }
+    let forwarded: Vec<&str> = headers
+        .get_all(FORWARDED_FOR)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .collect();
+    for address in forwarded.iter().rev() {
+        match address.trim().parse::<IpAddr>() {
+            Ok(address) if proxies.contains(&address) => continue,
+            Ok(address) => return address,
+            Err(_) => return peer,
+        }
+    }
+    peer
 }
 
 /// What the browser sends to sign in.
@@ -109,10 +170,11 @@ pub struct SessionView {
 pub async fn sign_in(
     State(state): State<SharedState>,
     ClientIp(client): ClientIp,
+    Secure(secure): Secure,
     Json(body): Json<SignIn>,
 ) -> Result<Response, ApiError> {
     let signed = auth::sign_in(&state, &body.address, &body.password, client).await?;
-    let cookie = session_cookie(&signed.token, SESSION_DAYS * 24 * 60 * 60, state.secure);
+    let cookie = session_cookie(&signed.token, SESSION_DAYS * 24 * 60 * 60, secure);
     Ok((
         [(header::SET_COOKIE, cookie)],
         Json(SessionView {
@@ -140,10 +202,11 @@ pub async fn session(
 /// Signs out, ending the session and clearing its cookie.
 pub async fn sign_out(
     State(state): State<SharedState>,
+    Secure(secure): Secure,
     session: Session,
 ) -> Result<Response, ApiError> {
     auth::sign_out(&state, &session.address, &session.token).await?;
-    let cookie = session_cookie("", 0, state.secure);
+    let cookie = session_cookie("", 0, secure);
     Ok(([(header::SET_COOKIE, cookie)], Json(serde_json::json!({}))).into_response())
 }
 
@@ -223,6 +286,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
+
     #[tokio::test]
     async fn test_session_extractor_expired() {
         let app = TestApp::new().await;
@@ -244,6 +308,44 @@ mod tests {
             .unwrap();
         assert_eq!(row.try_get::<i64, _>(0).unwrap(), 0);
     }
+
+    #[test]
+    fn test_client_of() {
+        let proxy: IpAddr = "10.0.0.1".parse().unwrap();
+        let other: IpAddr = "10.0.0.2".parse().unwrap();
+        let headers = |values: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(FORWARDED_FOR, HeaderValue::from_str(value).unwrap());
+            }
+            headers
+        };
+        let forwarded = headers(&["198.51.100.7, 203.0.113.9"]);
+
+        // Only a trusted proxy is believed, and only for what it added
+        assert_eq!(client_of(other, &forwarded, &[proxy]), other);
+        assert_eq!(
+            client_of(proxy, &forwarded, &[proxy]),
+            "203.0.113.9".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            client_of(
+                proxy,
+                &headers(&["198.51.100.7", "10.0.0.2"]),
+                &[proxy, other]
+            ),
+            "198.51.100.7".parse::<IpAddr>().unwrap()
+        );
+
+        // Without a client to read, the proxy is the client
+        assert_eq!(client_of(proxy, &HeaderMap::new(), &[proxy]), proxy);
+        assert_eq!(client_of(proxy, &headers(&["10.0.0.1"]), &[proxy]), proxy);
+        assert_eq!(
+            client_of(proxy, &headers(&["198.51.100.7, unknown"]), &[proxy]),
+            proxy
+        );
+    }
+
     #[tokio::test]
     async fn test_sign_in() {
         let app = TestApp::new().await;
@@ -276,6 +378,7 @@ mod tests {
         assert_ne!(stored, token);
         assert_eq!(stored, digest(token));
     }
+
     #[tokio::test]
     async fn test_sign_in_invalid() {
         let app = TestApp::new().await;
@@ -304,6 +407,7 @@ mod tests {
             assert!(!headers.contains_key("set-cookie"));
         }
     }
+
     #[tokio::test]
     async fn test_sign_in_throttled() {
         let app = TestApp::new().await;
@@ -330,6 +434,7 @@ mod tests {
         // Other addresses can still sign in from the same client
         app.sign_in("ravi@example.com", "other").await;
     }
+
     #[tokio::test]
     async fn test_sign_in_throttled_client() {
         let app = TestApp::new().await;
@@ -347,6 +452,50 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     }
+
+    #[tokio::test]
+    async fn test_sign_in_behind_proxy() {
+        /// Signs in Nora through a proxy, for the client `client`, over HTTPS.
+        async fn sign_in(
+            app: &TestApp,
+            client: &str,
+        ) -> (
+            StatusCode,
+            std::collections::HashMap<String, String>,
+            String,
+        ) {
+            app.request(
+                Method::POST,
+                "/api/session",
+                &[(FORWARDED_FOR, client), (FORWARDED_PROTO, "https")],
+                Some(json!({ "address": "nora@example.com", "password": "secret" })),
+            )
+            .await
+        }
+
+        // A proxy that isn't trusted is taken for the client, and its headers ignored
+        let app = TestApp::new().await;
+        let (status, headers, _) = sign_in(&app, "203.0.113.9").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!headers["set-cookie"].contains("; Secure"));
+
+        // A trusted one tells the client and that it used HTTPS
+        let app = TestApp::with(|state| state.proxies = vec!["10.0.0.1".parse().unwrap()]).await;
+        let (status, headers, _) = sign_in(&app, "203.0.113.9").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers["set-cookie"].contains("; Secure"));
+
+        // Its clients are throttled each on their own
+        let now = Utc::now().timestamp_millis();
+        for _ in 0..CLIENT_FAILURES {
+            app.state.throttle.fail("client:203.0.113.9", now);
+        }
+        let (status, _, _) = sign_in(&app, "203.0.113.9").await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let (status, _, _) = sign_in(&app, "198.51.100.7").await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
     #[tokio::test]
     async fn test_sign_in_requires_json() {
         let app = TestApp::new().await;
@@ -360,6 +509,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
+
     #[tokio::test]
     async fn test_session() {
         let app = TestApp::new().await;
@@ -375,6 +525,7 @@ mod tests {
         let view: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(view["name"], "Nora Vale");
     }
+
     #[tokio::test]
     async fn test_sign_out() {
         let app = TestApp::new().await;
@@ -402,6 +553,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK);
     }
+
     #[test]
     fn test_session_cookie() {
         assert_eq!(
@@ -413,6 +565,7 @@ mod tests {
             "mailsis_session=abc; Path=/; HttpOnly; SameSite=Strict; Max-Age=60; Secure"
         );
     }
+
     #[test]
     fn test_cookie() {
         let mut headers = HeaderMap::new();

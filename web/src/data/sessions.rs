@@ -12,6 +12,9 @@ pub struct SessionRecord {
     pub token: String,
     pub address: String,
     pub csrf: String,
+    /// The SHA-256 of the token with the fingerprint of the credentials of
+    /// the user, which no longer matches once they change.
+    pub credential: String,
     /// When it began, in milliseconds since the epoch.
     pub created: i64,
     /// When it ends, in milliseconds since the epoch.
@@ -32,11 +35,13 @@ impl Sessions {
     /// Keeps a new session.
     pub async fn create(&self, session: &SessionRecord) -> DataResult<()> {
         sqlx::query(&self.database.sql(
-            "INSERT INTO sessions (token, address, csrf, created, expires) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO sessions (token, address, csrf, credential, created, expires) \
+             VALUES (?, ?, ?, ?, ?, ?)",
         ))
         .bind(&session.token)
         .bind(&session.address)
         .bind(&session.csrf)
+        .bind(&session.credential)
         .bind(session.created)
         .bind(session.expires)
         .execute(self.database.pool())
@@ -46,18 +51,19 @@ impl Sessions {
 
     /// Returns the session of the digest of a token, when there is one.
     pub async fn find(&self, token: &str) -> DataResult<Option<SessionRecord>> {
-        let row =
-            sqlx::query(&self.database.sql(
-                "SELECT token, address, csrf, created, expires FROM sessions WHERE token = ?",
-            ))
-            .bind(token)
-            .fetch_optional(self.database.pool())
-            .await?;
+        let row = sqlx::query(&self.database.sql(
+            "SELECT token, address, csrf, credential, created, expires FROM sessions \
+                 WHERE token = ?",
+        ))
+        .bind(token)
+        .fetch_optional(self.database.pool())
+        .await?;
         row.map(|row| {
             Ok(SessionRecord {
                 token: row.try_get("token")?,
                 address: row.try_get("address")?,
                 csrf: row.try_get("csrf")?,
+                credential: row.try_get("credential")?,
                 created: row.try_get("created")?,
                 expires: row.try_get("expires")?,
             })
@@ -96,6 +102,7 @@ mod tests {
             token: token.to_string(),
             address: "nora@example.com".to_string(),
             csrf: format!("csrf-{token}"),
+            credential: format!("credential-{token}"),
             created: 10,
             expires,
         }

@@ -5,7 +5,7 @@
 //! Errors are answered as a status and a short code, and those of the
 //! server are logged and never shown.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{net::IpAddr, path::PathBuf, sync::Arc};
 
 use axum::{
     http::StatusCode,
@@ -37,6 +37,9 @@ pub struct AppState {
 
     /// Whether the server is reached over HTTPS, which marks the cookies as secure.
     pub secure: bool,
+
+    /// The proxies in front of the server, whose forwarded headers are trusted.
+    pub proxies: Vec<IpAddr>,
 }
 
 /// The state, as actions receive it.
@@ -186,6 +189,7 @@ pub mod tests {
                 },
                 root,
                 secure: false,
+                proxies: Vec::new(),
             };
             configure(&mut state);
             let state = Arc::new(state);
