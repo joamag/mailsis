@@ -1,4 +1,4 @@
-FROM node:26-bookworm-slim AS interface
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS interface
 
 WORKDIR /app/web/ui
 COPY web/ui/package.json web/ui/package-lock.json ./
