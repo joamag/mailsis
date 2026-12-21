@@ -21,6 +21,8 @@ use mail_parser::{Message, MessageParser, MimeHeaders};
 use mailsis_utils::{MessageEntry, ROUTE_HEADER};
 use serde::Serialize;
 
+use crate::delivery::DeliveryView;
+
 /// Most bytes of text sent for an email, the rest is cut.
 const TEXT_LENGTH: usize = 1024 * 1024;
 
@@ -55,6 +57,12 @@ pub struct MessageView {
 
     /// The routing rule and handler that took the email.
     pub route: Option<Route>,
+
+    /// The domain that signed the email with DKIM, when one did.
+    pub signed: Option<String>,
+
+    /// Where the email stands with each of its recipients, for the user's own.
+    pub deliveries: Vec<DeliveryView>,
 }
 
 /// A file attached to an email.
@@ -123,6 +131,9 @@ impl MessageView {
                 .map(|html| has_remote_pictures(&html))
                 .unwrap_or(false);
         let (checks, received, route) = trace(&message);
+        let signed = message
+            .header_raw("DKIM-Signature")
+            .and_then(|value| tag(value, "d"));
         Self {
             entry,
             text,
@@ -132,6 +143,8 @@ impl MessageView {
             checks,
             received,
             route,
+            signed,
+            deliveries: Vec::new(),
         }
     }
 }
@@ -209,6 +222,16 @@ fn result(value: &str, method: &str) -> String {
         .unwrap_or_else(|| "none".to_string())
 }
 
+/// Returns a tag of a header made of tags, such as `d` of a DKIM signature.
+fn tag(value: &str, name: &str) -> Option<String> {
+    value
+        .split(';')
+        .filter_map(|part| part.split_once('='))
+        .find(|(key, _)| key.trim() == name)
+        .map(|(_, value)| value.split_whitespace().collect::<String>())
+        .filter(|value| !value.is_empty())
+}
+
 /// Reads a `Received` header written by Mailsis, such as
 /// `from a ([1.2.3.4]) by mx (Mailsis port 2525) with ESMTPS; date`.
 fn parse_received(value: &str) -> Option<Received> {
@@ -224,6 +247,13 @@ fn parse_received(value: &str) -> Option<Received> {
         .split(|char: char| char == ';' || char.is_whitespace())
         .next()?
         .to_ascii_uppercase();
+    if protocol == "HTTP" || protocol == "HTTPS" {
+        return Some(Received {
+            protocol: "Web".to_string(),
+            port: None,
+            encrypted: protocol == "HTTPS",
+        });
+    }
     if !protocol.starts_with("ESMTP") && protocol != "SMTP" {
         return None;
     }
@@ -494,7 +524,34 @@ mod tests {
         assert!(!received.encrypted);
         assert!(parse_received("from a by gmail.com with ESMTPS; date").is_none());
         assert!(parse_received("from a by mx (Mailsis port 25)").is_none());
-        assert!(parse_received("from a by mx (Mailsis port 25) with HTTP; date").is_none());
+        assert!(parse_received("from a by mx (Mailsis port 25) with LMTP; date").is_none());
+
+        // An email written in the web interface tells so
+        let received = parse_received("from web by mx (Mailsis web) with HTTPS; date").unwrap();
+        assert_eq!(
+            received,
+            Received {
+                protocol: "Web".to_string(),
+                port: None,
+                encrypted: true,
+            }
+        );
+        let received = parse_received("from web by mx (Mailsis web) with HTTP; date").unwrap();
+        assert!(!received.encrypted);
+    }
+
+    #[test]
+    fn test_tag() {
+        assert_eq!(
+            tag("v=1; a=rsa-sha256; d=example.com; s=mail; b=abc", "d").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            tag("v=1; d=exam\r\n\tple.com", "d").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(tag("v=1; s=mail", "d"), None);
+        assert_eq!(tag("v=1; d=", "d"), None);
     }
 
     #[test]

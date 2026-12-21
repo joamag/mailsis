@@ -162,6 +162,52 @@ const MIGRATIONS: &[Migration] = &[Migration {
                 expires BIGINT NOT NULL, \
                 PRIMARY KEY (token))",
         ),
+        Statement::All(
+            "CREATE TABLE IF NOT EXISTS drafts (\
+                account VARCHAR(255) NOT NULL, \
+                data TEXT NOT NULL, \
+                updated BIGINT NOT NULL, \
+                PRIMARY KEY (account))",
+        ),
+        Statement::All(
+            "CREATE TABLE IF NOT EXISTS uploads (\
+                id VARCHAR(64) NOT NULL, \
+                account VARCHAR(255) NOT NULL, \
+                name VARCHAR(255) NOT NULL, \
+                content_type VARCHAR(255) NOT NULL, \
+                size BIGINT NOT NULL, \
+                created BIGINT NOT NULL, \
+                PRIMARY KEY (id))",
+        ),
+        Statement::All(
+            "CREATE TABLE IF NOT EXISTS outbox (\
+                id VARCHAR(64) NOT NULL, \
+                account VARCHAR(255) NOT NULL, \
+                recipients TEXT NOT NULL, \
+                send_at BIGINT NOT NULL, \
+                state VARCHAR(16) NOT NULL, \
+                created BIGINT NOT NULL, \
+                PRIMARY KEY (id))",
+        ),
+        Statement::Index("outbox_due", "outbox", "state, send_at"),
+        Statement::All(
+            "CREATE TABLE IF NOT EXISTS deliveries (\
+                id VARCHAR(64) NOT NULL, \
+                account VARCHAR(255) NOT NULL, \
+                message VARCHAR(255) NOT NULL, \
+                recipient VARCHAR(255) NOT NULL, \
+                state VARCHAR(16) NOT NULL, \
+                attempts BIGINT NOT NULL, \
+                next_try BIGINT NOT NULL, \
+                reason TEXT NOT NULL, \
+                host VARCHAR(255) NOT NULL, \
+                encrypted BIGINT NOT NULL, \
+                created BIGINT NOT NULL, \
+                updated BIGINT NOT NULL, \
+                PRIMARY KEY (id))",
+        ),
+        Statement::Index("deliveries_due", "deliveries", "state, next_try"),
+        Statement::Index("deliveries_message", "deliveries", "account, message"),
     ],
 }];
 

@@ -12,14 +12,16 @@ use axum::{
 };
 use mail_parser::MimeHeaders;
 use mailsis_utils::{
-    ConversationPage, ConversationQuery, Folder, MessageKind, UnreadCounts, PAGE_LIMIT,
+    Conversation, ConversationPage, ConversationQuery, Folder, MessageKind, UnreadCounts,
+    PAGE_LIMIT,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
     app::{ApiError, SharedState},
     auth::Session,
+    delivery::{deliveries_of, summary, DeliveryState},
     view::{clean_html, content_type, disposition, parse, MessageView},
 };
 
@@ -56,12 +58,56 @@ pub struct ListParams {
     pub limit: Option<i64>,
 }
 
+/// A conversation of a list, with where its newest email stands when it
+/// is one the user sent.
+#[derive(Debug, Serialize)]
+pub struct Row {
+    #[serde(flatten)]
+    pub conversation: Conversation,
+    pub delivery: Option<DeliveryState>,
+}
+
+/// A page of conversations, as the interface lists them.
+#[derive(Debug, Serialize)]
+pub struct Page {
+    pub total: i64,
+    pub conversations: Vec<Row>,
+}
+
+/// Adds to each conversation where its newest email stands, when the user sent it.
+async fn with_deliveries(
+    state: &SharedState,
+    account: &str,
+    page: ConversationPage,
+) -> Result<Page, ApiError> {
+    let sent: Vec<String> = page
+        .conversations
+        .iter()
+        .filter(|conversation| conversation.latest.from.address == account)
+        .map(|conversation| conversation.latest.id.clone())
+        .collect();
+    let deliveries = deliveries_of(state, account, &sent).await?;
+    Ok(Page {
+        total: page.total,
+        conversations: page
+            .conversations
+            .into_iter()
+            .map(|conversation| Row {
+                delivery: deliveries
+                    .get(&conversation.latest.id)
+                    .map(|deliveries| summary(deliveries)),
+                conversation,
+            })
+            .collect(),
+    })
+}
+
 /// Lists a page of conversations, of a folder or of a search.
 pub async fn conversations(
     State(state): State<SharedState>,
     session: Session,
     Query(params): Query<ListParams>,
-) -> Result<Json<ConversationPage>, ApiError> {
+) -> Result<Json<Page>, ApiError> {
     let folder = match params.folder.as_deref() {
         None | Some("") => None,
         Some(folder) => Some(Folder::parse(folder).ok_or(ApiError::BadRequest("folder"))?),
@@ -81,12 +127,11 @@ pub async fn conversations(
         offset: params.offset.unwrap_or(0),
         limit: params.limit.unwrap_or(50),
     };
-    Ok(Json(
-        state
-            .mailbox
-            .conversations(&session.address, &query)
-            .await?,
-    ))
+    let page = state
+        .mailbox
+        .conversations(&session.address, &query)
+        .await?;
+    Ok(Json(with_deliveries(&state, &session.address, page).await?))
 }
 
 /// Whether a conversation is read from the trash.
@@ -109,10 +154,18 @@ pub async fn conversation(
     if entries.is_empty() {
         return Err(ApiError::NotFound);
     }
+    let sent: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry.from.address == session.address)
+        .map(|entry| entry.id.clone())
+        .collect();
+    let mut deliveries = deliveries_of(&state, &session.address, &sent).await?;
     let mut messages = Vec::with_capacity(entries.len());
     for entry in entries {
         let raw = state.mailbox.raw(&session.address, &entry.id).await?;
-        messages.push(MessageView::new(entry, &raw));
+        let mut view = MessageView::new(entry, &raw);
+        view.deliveries = deliveries.remove(&view.entry.id).unwrap_or_default();
+        messages.push(view);
     }
     Ok(Json(json!({ "thread": thread, "messages": messages })).into_response())
 }

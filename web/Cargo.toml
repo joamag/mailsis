@@ -26,6 +26,9 @@ hyper = "1"
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 sqlx = { version = "0.8", default-features = false, features = ["any"] }
 mail-parser = "0.11"
+mail-builder = "0.4"
+mail-auth = "0.7"
+uuid = { version = "1", features = ["v4"] }
 ammonia = "4"
 notify = "8"
 rand = "0.8"

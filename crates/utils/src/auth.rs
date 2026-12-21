@@ -116,6 +116,11 @@ impl MemoryAuthEngine {
     pub fn is_empty(&self) -> bool {
         self.credentials.is_empty()
     }
+
+    /// Returns the names of the users, in no particular order.
+    pub fn users(&self) -> impl Iterator<Item = &str> {
+        self.credentials.keys().map(String::as_str)
+    }
 }
 
 impl Default for MemoryAuthEngine {
@@ -286,5 +291,17 @@ mod tests {
         engine.add_user("user".to_string(), "pass".to_string());
         assert!(!engine.is_empty());
         assert_eq!(engine.len(), 1);
+    }
+
+    #[test]
+    fn test_memory_engine_users() {
+        let mut engine = MemoryAuthEngine::new();
+        assert_eq!(engine.users().count(), 0);
+
+        engine.add_user("nora@example.com".to_string(), "pass".to_string());
+        engine.add_user("ravi@example.com".to_string(), "pass".to_string());
+        let mut users: Vec<&str> = engine.users().collect();
+        users.sort();
+        assert_eq!(users, vec!["nora@example.com", "ravi@example.com"]);
     }
 }

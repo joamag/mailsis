@@ -561,7 +561,23 @@ impl<S: StorageEngine> Mailbox<S> {
         seen: bool,
     ) -> MailboxResult<MessageEntry> {
         let raw = self.storage.retrieve(account, id).await?;
-        let mut parsed = MessageEntry::parse(id, &raw, folder, &self.rules);
+        self.index_raw(account, id, &raw, folder, seen).await
+    }
+
+    /// Indexes an email of `account` from its raw content, as `id` in
+    /// `folder`, replacing the entry it may already have.
+    ///
+    /// Indexing an email before its file is stored keeps a sync that runs
+    /// meanwhile from taking it for a new email of the inbox.
+    pub async fn index_raw(
+        &self,
+        account: &str,
+        id: &str,
+        raw: &str,
+        folder: Folder,
+        seen: bool,
+    ) -> MailboxResult<MessageEntry> {
+        let mut parsed = MessageEntry::parse(id, raw, folder, &self.rules);
         parsed.entry.seen = seen;
         let entry = self.insert(account, parsed).await?;
         debug!(account = %account, id = %id, folder = folder.as_str(), "Indexed email");
@@ -1604,6 +1620,30 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_index_raw() {
+        let test = test_mailbox(vec![]).await;
+        let mailbox = &test.mailbox;
+
+        // An email indexed before its file is stored is not taken for a new one
+        let entry = mailbox
+            .index_raw(
+                ACCOUNT,
+                "sent",
+                "Subject: Mine\r\n\r\nBody",
+                Folder::Sent,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(entry.subject, "Mine");
+        store(mailbox, ACCOUNT, "sent", "Subject: Mine\r\n\r\nBody").await;
+        assert!(mailbox.sync(ACCOUNT).await.unwrap().added.is_empty());
+        let entry = mailbox.entry(ACCOUNT, "sent").await.unwrap().unwrap();
+        assert_eq!(entry.folder, Folder::Sent);
+        assert!(entry.seen);
     }
 
     #[tokio::test]

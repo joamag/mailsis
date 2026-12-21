@@ -88,6 +88,17 @@ impl Events {
             .collect()
     }
 
+    /// Tells the open interfaces of an account that something changed in
+    /// its mailbox, such as where a sent email stands.
+    pub fn changed(&self, account: &str) {
+        if let Some(sender) = self.channels.lock().unwrap().get(account) {
+            let _ = sender.send(MailEvent {
+                added: Vec::new(),
+                removed: Vec::new(),
+            });
+        }
+    }
+
     /// Syncs the index of an account, unless it was already synced since
     /// the server started, so that the first listing is complete.
     pub async fn ensure_synced(&self, state: &AppState, account: &str) -> Result<(), ApiError> {

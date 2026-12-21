@@ -5,12 +5,16 @@
 //! that keep the page from being framed by other sites or from loading
 //! anything that isn't its own.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use axum::{
+    extract::DefaultBodyLimit,
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use mailsis_utils::{DatabaseError, FileStorageEngine, Mailbox, MailboxError, MemoryAuthEngine};
@@ -22,7 +26,10 @@ use tower_http::{
 };
 use tracing::error;
 
-use crate::{auth, auth::Throttle, events, events::Events, mail};
+use crate::{
+    auth, auth::Throttle, compose, compose::UPLOAD_LIMIT, delivery::Delivery, events,
+    events::Events, mail, send, send::Sending,
+};
 
 /// Content security policy of the interface, which only loads its own files.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; img-src 'self' data: blob:; \
@@ -35,6 +42,11 @@ pub struct AppState {
     pub auth: MemoryAuthEngine,
     pub throttle: Throttle,
     pub events: Events,
+    pub sending: Sending,
+    pub delivery: Delivery,
+
+    /// The folder of the mailbox, where held emails and uploaded files wait too.
+    pub root: PathBuf,
 
     /// Whether the server is reached over HTTPS, which marks the cookies as secure.
     pub secure: bool,
@@ -131,6 +143,19 @@ pub fn app(state: SharedState, ui: &Path) -> Router {
         .route("/api/messages/{id}/html", get(mail::html))
         .route("/api/messages/{id}/files/{index}", get(mail::file))
         .route("/api/events", get(events::events))
+        .route(
+            "/api/draft",
+            get(compose::draft)
+                .put(compose::save_draft)
+                .delete(compose::drop_draft),
+        )
+        .route(
+            "/api/uploads",
+            post(compose::upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT + 1)),
+        )
+        .route("/api/uploads/{id}", delete(compose::drop_upload))
+        .route("/api/send", post(send::send))
+        .route("/api/send/{id}/undo", post(send::undo))
         .fallback_service(interface)
         .with_state(state)
         .layer(CompressionLayer::new())
@@ -162,11 +187,13 @@ pub mod tests {
         http::{Method, Request},
     };
     use http_body_util::BodyExt;
-    use mailsis_utils::{Database, EmailMessage, StorageEngine};
+    use mailsis_utils::{Database, EmailMessage, FileStorageHandler, MessageRouter, StorageEngine};
     use tempfile::TempDir;
+    use tokio::sync::Notify;
     use tower::ServiceExt;
 
     use super::*;
+    use crate::delivery::opportunistic_tls;
 
     /// An application over a temporary mailbox, with two users.
     pub struct TestApp {
@@ -177,6 +204,11 @@ pub mod tests {
 
     impl TestApp {
         pub async fn new() -> Self {
+            Self::with(|_| {}).await
+        }
+
+        /// Builds an application whose state is changed by `configure` first.
+        pub async fn with(configure: impl FnOnce(&mut AppState)) -> Self {
             let temp_dir = TempDir::new().unwrap();
             let url = format!(
                 "sqlite://{}?mode=rwc",
@@ -197,13 +229,37 @@ pub mod tests {
                 "<!DOCTYPE html><title>Mailsis</title>",
             )
             .unwrap();
-            let state = Arc::new(AppState {
+            let root = temp_dir.path().join("mailbox");
+            let mut state = AppState {
                 mailbox: Mailbox::new(database, storage, vec![]),
                 auth: MemoryAuthEngine::from_map(credentials),
                 throttle: Throttle::default(),
                 events: Events::default(),
+                sending: Sending {
+                    router: MessageRouter::new(
+                        vec![],
+                        Arc::new(FileStorageHandler::new(root.clone(), false)),
+                        vec![],
+                    ),
+                    hostname: "localhost".to_string(),
+                    local_domains: vec!["example.com".to_string()],
+                    hold: 0,
+                    signer: None,
+                    wake: Notify::new(),
+                },
+                delivery: Delivery {
+                    hosts: HashMap::new(),
+                    retries: vec![60, 300],
+                    give_up: 3 * 24 * 60 * 60 * 1000,
+                    hostname: "localhost".to_string(),
+                    resolver: None,
+                    tls: opportunistic_tls().unwrap(),
+                },
+                root,
                 secure: false,
-            });
+            };
+            configure(&mut state);
+            let state = Arc::new(state);
             let router = app(state.clone(), &ui);
             Self {
                 state,
@@ -244,6 +300,38 @@ pub mod tests {
                 None => Body::empty(),
             };
             let mut request = builder.body(body).unwrap();
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 5000))));
+            let response = self.router.clone().oneshot(request).await.unwrap();
+            let status = response.status();
+            let headers = response
+                .headers()
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.as_str().to_string(),
+                        value.to_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (status, headers, String::from_utf8_lossy(&bytes).to_string())
+        }
+
+        /// Sends a request with a body of bytes, as an upload is.
+        pub async fn request_bytes(
+            &self,
+            method: Method,
+            uri: &str,
+            headers: &[(&str, &str)],
+            body: Vec<u8>,
+        ) -> (StatusCode, HashMap<String, String>, String) {
+            let mut builder = Request::builder().method(method).uri(uri);
+            for (name, value) in headers {
+                builder = builder.header(*name, *value);
+            }
+            let mut request = builder.body(Body::from(body)).unwrap();
             request
                 .extensions_mut()
                 .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 5000))));

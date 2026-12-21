@@ -7,11 +7,14 @@
 
 mod app;
 mod auth;
+mod compose;
+mod delivery;
 mod events;
 mod mail;
+mod send;
 mod view;
 
-use std::{error::Error, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, error::Error, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{extract::ConnectInfo, http::Request};
 use hyper::body::Incoming;
@@ -19,11 +22,12 @@ use hyper_util::{
     rt::{TokioExecutor, TokioIo},
     server::conn::auto::Builder,
 };
+use mail_auth::MessageAuthenticator;
 use mailsis_utils::{
-    get_crate_root, load_config, load_tls_server_config, Database, FileStorageEngine, KindRule,
-    Mailbox, MemoryAuthEngine,
+    build_router, get_crate_root, load_config, load_tls_server_config, Database, FileStorageEngine,
+    KindRule, Mailbox, MemoryAuthEngine,
 };
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Notify};
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 use tracing::{error, info, warn};
@@ -31,7 +35,9 @@ use tracing::{error, info, warn};
 use crate::{
     app::{app, AppState},
     auth::Throttle,
+    delivery::{opportunistic_tls, spawn_delivery, Delivery},
     events::Events,
+    send::{spawn_outbox, Sending, Signer},
 };
 
 /// The main entry point of the Mailsis web server.
@@ -94,13 +100,72 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .map(KindRule::from_config)
         .collect();
+    // The emails written here go through the routing of the SMTP server to
+    // its users, and to the servers of their domains for everyone else
+    let router = build_router(&config.smtp, &crate_root)
+        .await
+        .map_err(|error| {
+            error!(error = %error, "Failed to build message router");
+            error
+        })?;
+    let local_domains = if config.delivery.local_domains.is_empty() {
+        let domains: HashSet<String> = auth
+            .users()
+            .filter_map(|user| {
+                user.split_once('@')
+                    .map(|(_, domain)| domain.to_lowercase())
+            })
+            .collect();
+        domains.into_iter().collect()
+    } else {
+        config.delivery.local_domains.clone()
+    };
+    let signer = match &config.delivery.dkim {
+        Some(dkim) => Some(Signer::load(dkim, &crate_root).map_err(|error| {
+            error!(key = %dkim.key, error = %error, "Failed to load the DKIM key");
+            error
+        })?),
+        None => None,
+    };
+    let resolver = MessageAuthenticator::new_system_conf()
+        .or_else(|_| {
+            warn!("Failed to load system DNS config, falling back to Cloudflare TLS");
+            MessageAuthenticator::new_cloudflare_tls()
+        })
+        .ok();
     let state = Arc::new(AppState {
         mailbox: Mailbox::new(database, storage, rules),
         auth,
         throttle: Throttle::default(),
         events: Events::default(),
+        sending: Sending {
+            router,
+            hostname: config.smtp.hostname.clone(),
+            local_domains,
+            hold: config.delivery.hold as i64 * 1000,
+            signer,
+            wake: Notify::new(),
+        },
+        delivery: Delivery {
+            hosts: config
+                .delivery
+                .hosts
+                .iter()
+                .map(|(domain, host)| (domain.to_lowercase(), host.clone()))
+                .collect(),
+            retries: config.delivery.retries.clone(),
+            give_up: config.delivery.give_up as i64 * 1000,
+            hostname: config.smtp.hostname.clone(),
+            resolver,
+            tls: opportunistic_tls()?,
+        },
+        root: mailbox_path.clone(),
         secure: config.web.tls.is_some(),
     });
+
+    // Held emails are released when their time comes, and delivered after
+    spawn_outbox(state.clone());
+    spawn_delivery(state.clone());
 
     // Watch the mailbox for new email, keeping the watcher alive for as
     // long as the server runs

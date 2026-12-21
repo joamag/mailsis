@@ -5,12 +5,15 @@
 //! of rules (exact address, domain, wildcard domain, catch-all). Unmatched
 //! recipients fall through to a configurable default handler.
 
-use std::sync::Arc;
+use std::{collections::HashMap, error::Error, path::Path, sync::Arc};
+
+use tracing::info;
 
 use crate::{
     handler::{HandlerResult, MessageHandler},
     transformer::MessageTransformer,
-    EmailMessage,
+    EmailMessage, FileStorageHandler, HandlerConfig, MessageIdTransformer, RejectHandler,
+    SmtpConfig, TransformerConfig,
 };
 
 /// Header that records which routing rule and handler took a message.
@@ -245,6 +248,133 @@ pub fn extract_pattern(address: &Option<String>, domain: &Option<String>) -> Str
         .or(domain.as_ref())
         .cloned()
         .unwrap_or_default()
+}
+
+/// Builds a message router from the SMTP configuration.
+///
+/// Creates handler instances from the config and wires up routing rules.
+pub async fn build_router(
+    config: &SmtpConfig,
+    crate_root: &Path,
+) -> Result<MessageRouter, Box<dyn Error>> {
+    let mut handlers: HashMap<String, Arc<dyn MessageHandler>> = HashMap::new();
+
+    // Build handler instances from config
+    for (name, handler_config) in &config.handlers {
+        let handler: Arc<dyn MessageHandler> = match handler_config {
+            HandlerConfig::FileStorage { path, metadata } => {
+                let base_path = crate_root.join(path);
+                Arc::new(FileStorageHandler::new(base_path, *metadata)) as Arc<dyn MessageHandler>
+            }
+            #[cfg(feature = "redis")]
+            HandlerConfig::Redis { url, queue } => {
+                Arc::new(crate::RedisQueueHandler::new(url, queue.clone())?)
+                    as Arc<dyn MessageHandler>
+            }
+            #[cfg(not(feature = "redis"))]
+            HandlerConfig::Redis { .. } => {
+                return Err(
+                    format!("Handler '{name}' requires the 'redis' feature to be enabled").into(),
+                );
+            }
+            HandlerConfig::Reject { code, message } => {
+                Arc::new(RejectHandler::new(*code, message.clone())) as Arc<dyn MessageHandler>
+            }
+        };
+        info!(name = %name, "Registered handler");
+        handlers.insert(name.clone(), handler);
+    }
+
+    // Resolve default handler
+    let default_handler = handlers
+        .get(&config.routing.default)
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "Default handler '{}' not found in handlers config",
+                config.routing.default
+            )
+        })?;
+
+    // Build default transformers from config
+    let default_transformers =
+        build_transformers(&config.routing.transformers, &config.hostname).await;
+
+    // Build routing rules
+    let mut rules = Vec::new();
+    for rule_config in &config.routing.rules {
+        let handler = handlers.get(&rule_config.handler).cloned().ok_or_else(|| {
+            format!(
+                "Handler '{}' referenced in routing rule not found",
+                rule_config.handler
+            )
+        })?;
+
+        let match_type = determine_match_type(&rule_config.address, &rule_config.domain);
+        let pattern = extract_pattern(&rule_config.address, &rule_config.domain);
+        let transformers = rule_config
+            .transformers
+            .as_ref()
+            .map(|t| build_transformers(t, &config.hostname));
+        let transformers = match transformers {
+            Some(fut) => fut.await,
+            None => Vec::new(),
+        };
+
+        rules.push(RoutingRule {
+            match_type,
+            pattern,
+            handler,
+            transformers,
+            auth_required: rule_config.auth_required,
+        });
+    }
+
+    info!(
+        rules = rules.len(),
+        default = %config.routing.default,
+        "Router configured"
+    );
+    Ok(MessageRouter::new(
+        rules,
+        default_handler,
+        default_transformers,
+    ))
+}
+
+/// Builds transformer instances from their configuration.
+///
+/// The `hostname` parameter is used as the default `authserv_id` for the
+/// `email_auth` transformer when none is explicitly configured.
+pub async fn build_transformers(
+    configs: &[TransformerConfig],
+    hostname: &str,
+) -> Vec<Box<dyn MessageTransformer>> {
+    let mut transformers: Vec<Box<dyn MessageTransformer>> = Vec::with_capacity(configs.len());
+    for config in configs {
+        let transformer: Box<dyn MessageTransformer> = match config {
+            TransformerConfig::MessageId { domain } => {
+                Box::new(MessageIdTransformer::new(domain.clone()))
+            }
+            #[cfg(feature = "email-auth")]
+            TransformerConfig::EmailAuth { authserv_id } => {
+                let id = if authserv_id.is_empty() {
+                    hostname.to_string()
+                } else {
+                    authserv_id.clone()
+                };
+                Box::new(crate::EmailAuthTransformer::new(id).await)
+            }
+            #[cfg(not(feature = "email-auth"))]
+            TransformerConfig::EmailAuth { .. } => {
+                let _ = hostname;
+                tracing::warn!("email_auth transformer requires the 'email-auth' feature to be enabled, skipping");
+                continue;
+            }
+        };
+        transformers.push(transformer);
+    }
+    transformers
 }
 
 #[cfg(test)]
@@ -634,5 +764,14 @@ mod tests {
             extract_pattern(&None, &Some("example.com".to_string())),
             "example.com"
         );
+    }
+
+    #[tokio::test]
+    async fn test_build_transformers_message_id() {
+        let configs = vec![TransformerConfig::MessageId {
+            domain: "example.com".to_string(),
+        }];
+        let transformers = build_transformers(&configs, "localhost").await;
+        assert_eq!(transformers.len(), 1);
     }
 }

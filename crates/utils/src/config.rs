@@ -21,6 +21,9 @@ pub struct Config {
 
     #[serde(default)]
     pub web: WebConfig,
+
+    #[serde(default)]
+    pub delivery: DeliveryConfig,
 }
 
 /// SMTP server configuration.
@@ -245,6 +248,59 @@ impl Default for WebConfig {
     }
 }
 
+/// Configuration of the delivery of the emails written in the web interface.
+#[derive(Debug, Deserialize)]
+pub struct DeliveryConfig {
+    /// Domains whose recipients are Mailsis users, delivered through the
+    /// routing. The domains of the users of the credentials file when empty.
+    #[serde(default)]
+    pub local_domains: Vec<String>,
+
+    /// Seconds an email waits before it leaves, so that it can be undone.
+    #[serde(default = "default_hold")]
+    pub hold: u64,
+
+    /// Seconds between the tries of a delivery that failed for a while,
+    /// the last one repeating until the delivery is given up.
+    #[serde(default = "default_retries")]
+    pub retries: Vec<u64>,
+
+    /// Seconds after which a delivery that keeps failing is given up.
+    #[serde(default = "default_give_up")]
+    pub give_up: u64,
+
+    /// The key that signs the emails with DKIM, when there is one.
+    #[serde(default)]
+    pub dkim: Option<DkimConfig>,
+
+    /// Where the emails of a domain go, as `host:port`, in place of the
+    /// mail servers of its MX records, such as a relay or a test server.
+    #[serde(default)]
+    pub hosts: HashMap<String, String>,
+}
+
+impl Default for DeliveryConfig {
+    fn default() -> Self {
+        Self {
+            local_domains: Vec::new(),
+            hold: default_hold(),
+            retries: default_retries(),
+            give_up: default_give_up(),
+            dkim: None,
+            hosts: HashMap::new(),
+        }
+    }
+}
+
+/// The key that signs the emails of a domain with DKIM.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DkimConfig {
+    pub domain: String,
+    pub selector: String,
+    /// Path of the private key, in PEM.
+    pub key: String,
+}
+
 /// A rule that sets the type of the emails sent by an address or domain.
 #[derive(Debug, Clone, Deserialize)]
 pub struct TypeRuleConfig {
@@ -295,6 +351,18 @@ fn default_hostname() -> String {
 
 fn default_port() -> u16 {
     2525
+}
+
+fn default_hold() -> u64 {
+    6
+}
+
+fn default_retries() -> Vec<u64> {
+    vec![60, 300, 900, 1800, 3600]
+}
+
+fn default_give_up() -> u64 {
+    3 * 24 * 60 * 60
 }
 
 fn default_web_port() -> u16 {
@@ -542,6 +610,43 @@ handler = "local"
         assert_eq!(config.web.port, 8080);
         assert_eq!(config.web.ui, "web/ui/dist");
         assert!(config.web.tls.is_none());
+        assert!(config.delivery.local_domains.is_empty());
+        assert_eq!(config.delivery.hold, 6);
+        assert_eq!(config.delivery.retries, vec![60, 300, 900, 1800, 3600]);
+        assert_eq!(config.delivery.give_up, 259200);
+        assert!(config.delivery.dkim.is_none());
+        assert!(config.delivery.hosts.is_empty());
+    }
+
+    #[test]
+    fn test_parse_delivery_config() {
+        let toml = r#"
+[smtp]
+
+[delivery]
+local_domains = ["example.com"]
+hold = 10
+retries = [30, 120]
+give_up = 3600
+
+[delivery.dkim]
+domain = "example.com"
+selector = "mail"
+key = "certs/dkim.key.pem"
+
+[delivery.hosts]
+"northpier.example" = "127.0.0.1:2526"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.delivery.local_domains, vec!["example.com"]);
+        assert_eq!(config.delivery.hold, 10);
+        assert_eq!(config.delivery.retries, vec![30, 120]);
+        assert_eq!(config.delivery.give_up, 3600);
+        let dkim = config.delivery.dkim.unwrap();
+        assert_eq!(dkim.domain, "example.com");
+        assert_eq!(dkim.selector, "mail");
+        assert_eq!(dkim.key, "certs/dkim.key.pem");
+        assert_eq!(config.delivery.hosts["northpier.example"], "127.0.0.1:2526");
     }
 
     #[test]
