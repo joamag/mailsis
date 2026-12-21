@@ -1,27 +1,639 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
-import { SessionProvider } from "../../state/SessionProvider";
+import {
+    act,
+    fireEvent,
+    render,
+    screen,
+    waitFor,
+    within,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import { describe, expect, it, vi } from "vitest";
+import type { Conversation } from "../../api/types";
+import { MailProvider } from "../../state/MailProvider";
+import { VIEW_KEY } from "../../state/preferences";
+import { PreferencesProvider } from "../../state/PreferencesProvider";
+import { SessionProvider, useSession } from "../../state/SessionProvider";
+import { ToastProvider } from "../../state/ToastProvider";
 import { NORA, fakeApi } from "../../test/api";
-import { MailPage } from "./MailPage";
+import type { Routes } from "../../test/api";
+import { conversation, message, page } from "../../test/mail";
+import { MailPage, SEARCH_REST } from "./MailPage";
+
+/**
+ * Holds the mailbox back until the user is signed in, as the app does.
+ */
+function SignedIn({ children }: { children: ReactNode }) {
+    const { status } = useSession();
+    return status === "signedIn" ? children : <p>{status}</p>;
+}
+
+const INBOX = [
+    conversation("menu", { count: 2 }),
+    conversation(
+        "contract",
+        { files: 1 },
+        {
+            from: { name: "Lena Okafor", address: "lena@okafor-legal.example" },
+            subject: "Can you look at the contract before noon?",
+        },
+    ),
+    conversation(
+        "build",
+        {},
+        {
+            from: { name: "Build server", address: "builds@ci.example" },
+            subject: "mailsis-smtp: every test passed",
+        },
+    ),
+];
+
+const VIEWS: Record<string, string> = {
+    menu: "Menu for Saturday",
+    contract: "Can you look at the contract before noon?",
+    build: "mailsis-smtp: every test passed",
+};
+
+/**
+ * A server with Nora's inbox, whose routes can be replaced.
+ */
+const server = (routes: Routes = {}, inbox: Conversation[] = INBOX) =>
+    fakeApi({
+        "GET /api/session": () => [200, NORA],
+        "DELETE /api/session": () => [200, {}],
+        "GET /api/counts": () => [200, { folders: { inbox: 1 }, kinds: {} }],
+        "GET /api/conversations": (_, url) =>
+            url.searchParams.get("q") === "nothing"
+                ? [200, page([])]
+                : [200, page(inbox)],
+        ...Object.fromEntries(
+            Object.entries(VIEWS).map(([thread, subject]) => [
+                `GET /api/conversations/${thread}`,
+                () => [
+                    200,
+                    {
+                        thread,
+                        messages: [
+                            message({
+                                id: `${thread}-1`,
+                                thread,
+                                subject,
+                                attachments:
+                                    thread === "contract"
+                                        ? [
+                                              {
+                                                  index: 0,
+                                                  name: "fish.png",
+                                                  content_type: "image/png",
+                                                  size: 2048,
+                                                  image: true,
+                                              },
+                                          ]
+                                        : [],
+                            }),
+                        ],
+                    },
+                ],
+            ]),
+        ),
+        "GET /api/messages/menu-1/raw": () => [
+            200,
+            "Subject: Menu for Saturday\r\n\r\nPerfect.",
+        ],
+        "PATCH /api/conversations": () => [200, { ids: ["x-1"] }],
+        "PATCH /api/messages": () => [200, { changed: 1 }],
+        ...routes,
+    });
+
+const renderPage = () =>
+    render(
+        <SessionProvider>
+            <SignedIn>
+                <PreferencesProvider>
+                    <ToastProvider>
+                        <MailProvider>
+                            <MailPage />
+                        </MailProvider>
+                    </ToastProvider>
+                </PreferencesProvider>
+            </SignedIn>
+        </SessionProvider>,
+    );
+
+const subject = () => document.querySelector("article h2")?.textContent ?? "";
+
+const press = (key: string) => fireEvent.keyDown(document.body, { key });
+
+/**
+ * Renders the page and waits for the first conversation beside the list.
+ */
+const opened = async () => {
+    renderPage();
+    await waitFor(() => expect(subject()).toBe("Menu for Saturday"));
+};
 
 describe("MailPage", () => {
-    it("names the user and signs out", async () => {
-        const requests = fakeApi({
-            "GET /api/session": () => [200, NORA],
-            "DELETE /api/session": () => [200, {}],
-        });
-        render(
-            <SessionProvider>
-                <MailPage />
-            </SessionProvider>,
+    it("opens on the inbox in Split, with the first conversation beside the list", async () => {
+        const requests = server();
+        await opened();
+
+        expect(document.title).toBe("Inbox · Mailsis");
+        expect(
+            screen.getByRole("navigation", { name: "Folders" }),
+        ).toBeInTheDocument();
+        expect(screen.getByText("1 of 3")).toBeInTheDocument();
+        expect(
+            screen.queryByRole("button", { name: "Back to the list" }),
+        ).not.toBeInTheDocument();
+        expect(requests.map((request) => request.path)).toContain(
+            "/api/conversations/menu",
         );
-        await screen.findByText("Nora Vale");
+    });
+
+    it("moves through the conversations with J, K and the arrows", async () => {
+        server();
+        await opened();
+
+        press("j");
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+        press("ArrowDown");
+        await waitFor(() => expect(subject()).toBe(VIEWS.build));
+        press("k");
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+        press("ArrowUp");
+
+        await waitFor(() => expect(subject()).toBe(VIEWS.menu));
+    });
+
+    it("moves with the buttons of the toolbar too", async () => {
+        server();
+        await opened();
+
+        fireEvent.click(screen.getByRole("button", { name: "Next email" }));
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+        fireEvent.click(screen.getByRole("button", { name: "Previous email" }));
+
+        await waitFor(() => expect(subject()).toBe(VIEWS.menu));
+    });
+
+    it("shows a row chosen in the list beside it", async () => {
+        server();
+        await opened();
+
+        fireEvent.click(
+            screen.getByRole("button", { name: /^Open mailsis-smtp/ }),
+        );
+
+        await waitFor(() => expect(subject()).toBe(VIEWS.build));
+    });
+
+    it("archives with E, and puts it back with Undo", async () => {
+        const requests = server();
+        await opened();
+
+        press("e");
+
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+        const toast = await screen.findByRole("status");
+        expect(toast).toHaveTextContent("Archived");
+
+        fireEvent.click(within(toast).getByRole("button", { name: "Undo" }));
+
+        await waitFor(() => expect(subject()).toBe(VIEWS.menu));
+        expect(screen.queryByRole("status")).not.toBeInTheDocument();
+        await waitFor(() =>
+            expect(requests.at(-1)?.path).not.toBe("/api/messages"),
+        );
+        expect(
+            requests.some(
+                (request) =>
+                    request.path === "/api/messages" &&
+                    JSON.stringify(request.body) ===
+                        JSON.stringify({ ids: ["x-1"], folder: "inbox" }),
+            ),
+        ).toBe(true);
+    });
+
+    it.each([
+        ["l", "Saved for later"],
+        ["#", "Moved to Trash"],
+    ])("moves the conversation with %s", async (key, text) => {
+        server();
+        await opened();
+
+        press(key);
+
+        expect(await screen.findByRole("status")).toHaveTextContent(text);
+    });
+
+    it.each([
+        ["Archive", "Archived"],
+        ["Read later", "Saved for later"],
+        ["Delete", "Moved to Trash"],
+    ])("moves the conversation with %s in the toolbar", async (name, text) => {
+        server();
+        await opened();
+
+        fireEvent.click(
+            within(screen.getByRole("toolbar")).getByRole("button", { name }),
+        );
+
+        expect(await screen.findByRole("status")).toHaveTextContent(text);
+    });
+
+    it("stars with S and from the toolbar, and marks as unread", async () => {
+        const requests = server();
+        await opened();
+        const toolbar = () => within(screen.getByRole("toolbar"));
+
+        press("s");
+        await waitFor(() =>
+            expect(
+                toolbar().getByRole("button", { name: "Star" }),
+            ).toHaveAttribute("aria-pressed", "true"),
+        );
+        fireEvent.click(toolbar().getByRole("button", { name: "Star" }));
+        fireEvent.click(
+            toolbar().getByRole("button", { name: "Mark as unread" }),
+        );
+
+        await waitFor(() =>
+            expect(
+                toolbar().getByRole("button", { name: "Mark as read" }),
+            ).toBeInTheDocument(),
+        );
+        expect(
+            requests.some(
+                (request) =>
+                    JSON.stringify(request.body) ===
+                    JSON.stringify({ threads: ["menu"], starred: true }),
+            ),
+        ).toBe(true);
+    });
+
+    it("does nothing yet on Reply and Compose", async () => {
+        server();
+        await opened();
+
+        fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+        fireEvent.click(screen.getByRole("button", { name: "Compose" }));
+
+        expect(subject()).toBe(VIEWS.menu);
+    });
+
+    it("shows the raw message with V, and closes it with Esc", async () => {
+        server();
+        await opened();
+
+        press("v");
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Raw message",
+        });
+        await waitFor(() =>
+            expect(dialog.querySelector("pre")).toHaveTextContent("Perfect."),
+        );
+
+        press("Escape");
+
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("closes the raw message with its button, and when it can't be read", async () => {
+        server({
+            "GET /api/messages/contract-1/raw": () => [500, "failed"],
+        });
+        await opened();
+
+        press("v");
+        fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+        press("j");
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+        press("v");
+
+        await waitFor(() =>
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+        );
+    });
+
+    it("drops a raw message that comes after it was closed", async () => {
+        let answer: (value: [number, unknown]) => void = () => {};
+        server({
+            "GET /api/messages/menu-1/raw": () =>
+                new Promise((resolve) => (answer = resolve)),
+        });
+        await opened();
+
+        press("v");
+        await screen.findByRole("dialog", { name: "Raw message" });
+        press("Escape");
+        await act(async () => answer([200, "Subject: Late\r\n\r\nToo late."]));
+
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("names the raw message of an email without a subject", async () => {
+        server({
+            "GET /api/conversations/menu": () => [
+                200,
+                {
+                    thread: "menu",
+                    messages: [
+                        message({ id: "menu-1", thread: "menu", subject: "" }),
+                    ],
+                },
+            ],
+        });
+        renderPage();
+        await waitFor(() => expect(subject()).toBe("(no subject)"));
+
+        press("v");
+
+        const dialog = await screen.findByRole("dialog", {
+            name: "Raw message",
+        });
+        expect(
+            within(dialog).getByRole("heading", { name: "(no subject)" }),
+        ).toBeInTheDocument();
+    });
+
+    it("does nothing with V before a conversation shows", async () => {
+        server({ "GET /api/conversations/menu": () => new Promise(() => {}) });
+        renderPage();
+        await screen.findByText("1 of 3");
+
+        press("v");
+
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("shows the delivery details, and the raw message from them", async () => {
+        server();
+        await opened();
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Verified sender" }),
+        );
+        fireEvent.click(
+            await screen.findByRole("button", { name: "View raw message" }),
+        );
+
+        expect(
+            await screen.findByRole("dialog", { name: "Raw message" }),
+        ).toBeInTheDocument();
+    });
+
+    it("shows a picture large, and closes it with Esc and with its button", async () => {
+        server();
+        await opened();
+        press("j");
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+
+        fireEvent.click(screen.getByRole("button", { name: "fish.png" }));
+        expect(
+            screen.getByRole("dialog", { name: "Picture fish.png" }),
+        ).toBeInTheDocument();
+        press("Escape");
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "fish.png" }));
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("switches the view with 1, 2 and 3", async () => {
+        server();
+        await opened();
+        const app = () => document.querySelector("[data-view]");
+
+        press("1");
+        expect(app()).toHaveAttribute("data-view", "list");
+        press("3");
+        expect(app()).toHaveAttribute("data-view", "focus");
+        press("2");
+        expect(app()).toHaveAttribute("data-view", "split");
+    });
+
+    it("opens a conversation over the list in List, and goes back with Esc", async () => {
+        window.localStorage.setItem(VIEW_KEY, "list");
+        server();
+        renderPage();
+        await screen.findByText(VIEWS.contract);
+
+        press("Enter");
+        await waitFor(() => expect(subject()).toBe(VIEWS.menu));
+        expect(
+            screen.getByRole("button", { name: "Back to the list" }),
+        ).toBeInTheDocument();
+
+        press("Escape");
+        await waitFor(() => expect(subject()).toBe(""));
+
+        fireEvent.click(
+            screen.getByRole("button", { name: /^Open Can you look/ }),
+        );
+        await waitFor(() => expect(subject()).toBe(VIEWS.contract));
+        fireEvent.click(
+            screen.getByRole("button", { name: "Back to the list" }),
+        );
+
+        await waitFor(() => expect(subject()).toBe(""));
+    });
+
+    it("acts on a row from the list in List", async () => {
+        window.localStorage.setItem(VIEW_KEY, "list");
+        const requests = server();
+        renderPage();
+        await screen.findByText(VIEWS.build);
+        const row = screen.getByRole("button", {
+            name: /^Open mailsis-smtp/,
+        }).parentElement!;
+
+        fireEvent.click(within(row).getByRole("button", { name: "Star" }));
+        fireEvent.click(
+            within(row).getByRole("button", { name: "Mark as unread" }),
+        );
+        fireEvent.click(
+            within(row).getByRole("button", { name: "Read later" }),
+        );
+
+        expect(await screen.findByRole("status")).toHaveTextContent(
+            "Saved for later",
+        );
+        expect(
+            requests.filter((request) => request.method === "PATCH"),
+        ).toHaveLength(3);
+
+        fireEvent.click(
+            within(
+                screen.getByRole("button", { name: /^Open Can you look/ })
+                    .parentElement!,
+            ).getByRole("button", { name: "Archive" }),
+        );
+
+        await waitFor(() =>
+            expect(screen.getByRole("status")).toHaveTextContent("Archived"),
+        );
+    });
+
+    it("hides and shows the sidebar with B and with its button", async () => {
+        server();
+        await opened();
+
+        press("b");
+        expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+
+        fireEvent.click(
+            screen.getByRole("button", { name: "Show the sidebar" }),
+        );
+        expect(
+            screen.getByRole("navigation", { name: "Folders" }),
+        ).toBeInTheDocument();
+    });
+
+    it("goes to a folder and to a type from the sidebar", async () => {
+        const requests = server();
+        await opened();
+
+        const sidebar = within(
+            screen.getByRole("navigation", { name: "Folders" }),
+        );
+        fireEvent.click(sidebar.getByRole("button", { name: "Archive" }));
+        await waitFor(() => expect(document.title).toBe("Archive · Mailsis"));
+        fireEvent.click(sidebar.getByRole("button", { name: "Alerts" }));
+
+        await waitFor(() =>
+            expect(requests.map((request) => request.path)).toContain(
+                "/api/conversations?folder=inbox&kind=alerts&offset=0&limit=100",
+            ),
+        );
+        expect(requests.map((request) => request.path)).toContain(
+            "/api/conversations?folder=archive&offset=0&limit=100",
+        );
+    });
+
+    it("switches the theme and signs out from the sidebar", async () => {
+        server();
+        await opened();
+
+        fireEvent.click(screen.getByRole("button", { name: "Dark theme" }));
+        expect(document.documentElement).toHaveClass("dark");
 
         fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
 
-        await screen.findByRole("button", { name: "Sign out" });
-        expect(requests.some((request) => request.method === "DELETE")).toBe(
-            true,
+        expect(await screen.findByText("signedOut")).toBeInTheDocument();
+    });
+
+    it("searches as the user types, once the typing rests", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const requests = server();
+        await opened();
+        const searches = () =>
+            requests
+                .map((request) => request.path)
+                .filter((path) => path.includes("q="));
+
+        press("/");
+        const field = screen.getByRole("searchbox");
+        expect(field).toHaveFocus();
+        fireEvent.change(field, { target: { value: "sea" } });
+        fireEvent.change(field, { target: { value: "sea bass " } });
+        act(() => vi.advanceTimersByTime(SEARCH_REST));
+
+        await waitFor(() =>
+            expect(searches()).toEqual([
+                "/api/conversations?q=sea+bass&offset=0&limit=100",
+            ]),
         );
+        await waitFor(() => expect(document.title).toBe("sea bass · Mailsis"));
+        expect(
+            screen.queryByRole("button", { current: true, name: /Inbox/ }),
+        ).not.toBeInTheDocument();
+    });
+
+    it("clears the search with Esc in its field, and with Esc anywhere", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        server();
+        await opened();
+        const field = screen.getByRole("searchbox");
+
+        fireEvent.change(field, { target: { value: "menu" } });
+        act(() => vi.advanceTimersByTime(SEARCH_REST));
+        await waitFor(() => expect(document.title).toBe("menu · Mailsis"));
+        fireEvent.keyDown(field, { key: "Escape" });
+        act(() => vi.advanceTimersByTime(SEARCH_REST));
+        await waitFor(() => expect(document.title).toBe("Inbox · Mailsis"));
+
+        fireEvent.change(field, { target: { value: "menu" } });
+        act(() => vi.advanceTimersByTime(SEARCH_REST));
+        await waitFor(() => expect(document.title).toBe("menu · Mailsis"));
+        press("Escape");
+
+        await waitFor(() => expect(document.title).toBe("Inbox · Mailsis"));
+        expect(field).toHaveValue("");
+    });
+
+    it("says when a search finds nothing", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        server();
+        await opened();
+
+        fireEvent.change(screen.getByRole("searchbox"), {
+            target: { value: "nothing" },
+        });
+        act(() => vi.advanceTimersByTime(SEARCH_REST));
+
+        await waitFor(() =>
+            expect(screen.getAllByText("No results")).toHaveLength(2),
+        );
+        press("1");
+        // The list says so, and the open email hidden behind it too
+        expect(
+            (await screen.findAllByText('Nothing matches "nothing".'))[0],
+        ).toBeVisible();
+    });
+
+    it("says when a folder is empty, with the balloon asleep", async () => {
+        server({}, []);
+        renderPage();
+
+        expect(await screen.findByText("Nothing here")).toBeInTheDocument();
+        expect(
+            screen.getByRole("heading", { name: "All clear" }),
+        ).toBeInTheDocument();
+    });
+
+    it("does nothing with Esc when there is nothing to close", async () => {
+        server();
+        await opened();
+
+        press("Escape");
+
+        expect(subject()).toBe(VIEWS.menu);
+    });
+
+    it("tells the time again every minute", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        server();
+        await opened();
+
+        act(() => vi.advanceTimersByTime(60 * 1000));
+
+        expect(subject()).toBe(VIEWS.menu);
+    });
+
+    it("lets go of its timers once it is gone", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        server();
+        const { unmount } = renderPage();
+        await waitFor(() => expect(subject()).toBe(VIEWS.menu));
+        fireEvent.change(screen.getByRole("searchbox"), {
+            target: { value: "sea" },
+        });
+
+        unmount();
+
+        expect(vi.getTimerCount()).toBe(0);
     });
 });

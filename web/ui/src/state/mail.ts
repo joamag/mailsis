@@ -133,8 +133,12 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
             };
         case "page": {
             if (action.key !== placeKey(state.place)) return state;
-            const rows = state.rows.slice(0, action.page.total);
-            rows.length = action.page.total;
+            // Rows that haven't come are real empty values, never holes,
+            // which some() and filter() would skip
+            const rows = Array.from(
+                { length: action.page.total },
+                (_, index) => state.rows[index],
+            );
             action.page.conversations.forEach((conversation, index) => {
                 if (action.offset + index < rows.length) {
                     rows[action.offset + index] = conversation;
@@ -154,10 +158,11 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
         case "refresh": {
             if (action.key !== placeKey(state.place)) return state;
             const known = new Set(state.rows.map((row) => row?.thread));
-            const rows: (Conversation | undefined)[] = [
-                ...action.page.conversations,
-            ];
-            rows.length = action.page.total;
+            const rows = Array.from(
+                { length: action.page.total },
+                (_, index): Conversation | undefined =>
+                    action.page.conversations[index],
+            );
             return {
                 ...state,
                 rows,

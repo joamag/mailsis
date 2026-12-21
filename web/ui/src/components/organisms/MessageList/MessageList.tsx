@@ -221,7 +221,7 @@ export function MessageList({
     return (
         <div
             ref={scroller}
-            className={`${styles.list} ${styles[layout]}`}
+            className={[styles.list, styles[layout]].filter(Boolean).join(" ")}
             tabIndex={-1}
             aria-label={label}
             role="region"

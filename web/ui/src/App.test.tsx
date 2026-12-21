@@ -29,9 +29,19 @@ describe("App", () => {
     });
 
     it("opens on the mailbox when signed in", async () => {
-        fakeApi({ "GET /api/session": () => [200, NORA] });
+        fakeApi({
+            "GET /api/session": () => [200, NORA],
+            "GET /api/counts": () => [200, { folders: {}, kinds: {} }],
+            "GET /api/conversations": () => [
+                200,
+                { total: 0, conversations: [] },
+            ],
+        });
         renderApp();
 
-        expect(await screen.findByText("Nora Vale")).toBeInTheDocument();
+        expect(
+            await screen.findByRole("navigation", { name: "Folders" }),
+        ).toBeInTheDocument();
+        expect(await screen.findByText("Nothing here")).toBeInTheDocument();
     });
 });

@@ -92,6 +92,7 @@ export function MailProvider({ children }: Props) {
     const { tell } = useToast();
     const latest = useRef(state);
     const asked = useRef(new Set<string>());
+    const loading = useRef(new Set<string>());
     const shown = narrow && view === "split" ? "list" : view;
     const current = currentOf(state, shown);
 
@@ -165,6 +166,9 @@ export function MailProvider({ children }: Props) {
                 (failure) => refused(failure),
             );
             recount();
+            // A conversation may have changed, as where a sent email stands
+            loading.current.clear();
+            setViews({});
         });
         return () => source.close();
     }, [recount, refused, send]);
@@ -173,6 +177,7 @@ export function MailProvider({ children }: Props) {
     useEffect(() => {
         if (!current) return;
         const { rows, place } = latest.current;
+        const trash = place.folder === "trash";
         const index = rows.findIndex((row) => row?.thread === current);
         const wanted = [
             current,
@@ -180,11 +185,14 @@ export function MailProvider({ children }: Props) {
             rows[index - 1]?.thread,
         ];
         for (const thread of wanted) {
-            if (!thread || views[thread]) continue;
-            api.conversation(thread, place.folder === "trash").then(
+            const key = viewKey(thread, trash);
+            if (!thread || views[key] || loading.current.has(key)) continue;
+            loading.current.add(key);
+            api.conversation(thread, trash).then(
                 (conversation) =>
                     setViews((kept) => {
-                        const next = { ...kept, [thread]: conversation };
+                        loading.current.delete(key);
+                        const next = { ...kept, [key]: conversation };
                         const threads = Object.keys(next);
                         for (const old of threads.slice(
                             0,
@@ -194,7 +202,10 @@ export function MailProvider({ children }: Props) {
                         }
                         return next;
                     }),
-                (failure) => refused(failure),
+                (failure) => {
+                    loading.current.delete(key);
+                    refused(failure);
+                },
             );
         }
     }, [current, views, refused]);
@@ -278,7 +289,9 @@ export function MailProvider({ children }: Props) {
         return {
             state,
             current,
-            conversation: current ? views[current] : undefined,
+            conversation: current
+                ? views[viewKey(current, state.place.folder === "trash")]
+                : undefined,
             go: (place) => send({ type: "place", place }),
             select: (thread) => send({ type: "select", thread }),
             open: (thread) => send({ type: "open", thread }),
@@ -393,6 +406,13 @@ export function MailProvider({ children }: Props) {
 
     return <MailContext value={mailing}>{children}</MailContext>;
 }
+
+/**
+ * Names a conversation as it was read, from the trash or not, which shows
+ * different emails of it.
+ */
+const viewKey = (thread: string | undefined, trash: boolean) =>
+    `${trash ? "trash|" : ""}${thread}`;
 
 /**
  * What the server is asked for a place.

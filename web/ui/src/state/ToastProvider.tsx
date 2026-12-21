@@ -1,4 +1,11 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import {
+    createContext,
+    useCallback,
+    useContext,
+    useEffect,
+    useMemo,
+    useState,
+} from "react";
 import type { ReactNode } from "react";
 
 /**
@@ -45,17 +52,20 @@ export function ToastProvider({ children }: Props) {
         return () => window.clearTimeout(timer);
     }, [toast]);
 
+    // Telling and dismissing never change, so that what depends on them
+    // isn't done again each time a toast shows
+    const tell = useCallback(
+        (next: Toast) =>
+            setToast((told) => ({
+                ...next,
+                count: (told?.count ?? 0) + 1,
+            })),
+        [],
+    );
+    const dismiss = useCallback(() => setToast(undefined), []);
     const toasting = useMemo<Toasting>(
-        () => ({
-            toast,
-            tell: (next) =>
-                setToast((told) => ({
-                    ...next,
-                    count: (told?.count ?? 0) + 1,
-                })),
-            dismiss: () => setToast(undefined),
-        }),
-        [toast],
+        () => ({ toast, tell, dismiss }),
+        [toast, tell, dismiss],
     );
 
     return <ToastContext value={toasting}>{children}</ToastContext>;
