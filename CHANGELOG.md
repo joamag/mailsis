@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * Raised the minimum supported Rust version to 1.89
 * Redesigned the README, with a sample session and a diagram of how emails are routed
+* Titles in the steps of the CI workflows
 
 ### Fixed
 
