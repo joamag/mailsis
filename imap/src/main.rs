@@ -372,9 +372,24 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
             .map(|(idx, msg)| (msg, idx))
             .collect();
 
+        // Read the content only when it is asked for
+        let content = parts[4..]
+            .iter()
+            .any(|part| part.trim_start_matches('(').starts_with("BODY"));
+
         for message in messages_range {
             let index = message_indices[&message];
-            let contents = self.fetch_message(message).await.unwrap();
+            let contents = if content {
+                match self.fetch_message(message).await {
+                    Ok(contents) => contents,
+                    Err(error) => {
+                        warn!(id = %message, error = %error, "Skipped unreadable email");
+                        continue;
+                    }
+                }
+            } else {
+                String::new()
+            };
             let slices = parts[4..]
                 .iter()
                 .filter_map(|s| {
@@ -1116,6 +1131,41 @@ mod tests {
             .unwrap();
         assert!(first.seen);
         assert!(!second.seen);
+    }
+
+    #[tokio::test]
+    async fn test_imap_uid_fetch_without_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        session.mailbox = Some("INBOX".to_string());
+        let index = session.index.clone().unwrap();
+        index.sync("user@example.com").await.unwrap();
+        session
+            .storage_engine
+            .delete("user@example.com", "first")
+            .await
+            .unwrap();
+
+        // An email without its file still tells its flags, and only its
+        // content is left out
+        for (fetched, expected) in [
+            ("(FLAGS)", vec!["* 1 FETCH", "* 2 FETCH"]),
+            ("(BODY[])", vec!["* 2 FETCH"]),
+        ] {
+            let (mut client, mut server) = duplex(4096);
+            let parts = vec!["A1", "UID", "FETCH", "1:*", fetched];
+            session
+                .handle_uid_fetch(&mut server, "A1", &parts)
+                .await
+                .unwrap();
+            drop(server);
+
+            let mut output = String::new();
+            client.read_to_string(&mut output).await.unwrap();
+            assert_eq!(output.matches(" FETCH (UID").count(), expected.len());
+            assert!(expected.iter().all(|line| output.contains(line)));
+            assert!(output.contains("A1 OK UID FETCH completed"));
+        }
     }
 
     #[tokio::test]

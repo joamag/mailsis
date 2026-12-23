@@ -188,9 +188,10 @@ pub async fn conversation(
         .collect();
     let mut deliveries = deliveries_of(&state, &session.address, &sent).await?;
 
-    // Read the files of the entries just found in the user's index, and
-    // parse them off the workers that answer the other requests
-    let mut emails = Vec::with_capacity(entries.len());
+    // Read the files of the entries just found in the user's index one at a
+    // time, so that only one is in memory, and parse each off the workers
+    // that answer the other requests
+    let mut messages = Vec::with_capacity(entries.len());
     for entry in entries {
         let raw = state
             .mailbox
@@ -198,18 +199,12 @@ pub async fn conversation(
             .retrieve(&session.address, &entry.id)
             .await
             .map_err(MailboxError::from)?;
-        emails.push((entry.clone(), raw));
-    }
-    let mut messages = tokio::task::spawn_blocking(move || {
-        emails
-            .into_iter()
-            .map(|(entry, raw)| MessageView::new(entry, &raw))
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|error| ApiError::Internal(error.to_string()))?;
-    for view in &mut messages {
+        let entry = entry.clone();
+        let mut view = tokio::task::spawn_blocking(move || MessageView::new(entry, &raw))
+            .await
+            .map_err(|error| ApiError::Internal(error.to_string()))?;
         view.deliveries = deliveries.remove(&view.entry.id).unwrap_or_default();
+        messages.push(view);
     }
     Ok(Json(json!({ "thread": thread, "messages": messages, "earlier": earlier })).into_response())
 }
