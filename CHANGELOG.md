@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Made the IMAP server take its users from the credentials file of the configuration - [#19](https://github.com/joamag/mailsis/issues/19)
 * Redesigned the README, with a sample session and a diagram of how emails are routed
 * Titles in the steps of the CI workflows
+* Bumped the Docker actions of the CI workflows to their latest major versions
 
 ### Fixed
 
