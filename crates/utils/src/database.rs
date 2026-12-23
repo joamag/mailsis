@@ -14,7 +14,7 @@
 use std::{borrow::Cow, error::Error, fmt::Display, path::Path};
 
 use sqlx::{
-    any::{install_default_drivers, AnyPoolOptions},
+    any::{install_default_drivers, AnyPoolOptions, AnyRow},
     AnyPool, Row,
 };
 use tracing::{debug, info};
@@ -81,7 +81,8 @@ impl Backend {
 /// A statement of a [`Migration`].
 enum Statement {
     /// A table, whose `TEXT` columns are `MEDIUMTEXT` on MySQL, where `TEXT`
-    /// holds 64 KB at most, and whose text takes every character there.
+    /// holds 64 KB at most, and whose text takes every character there and
+    /// is compared as it is, never as equal to another in case or accents.
     Table(&'static str),
 
     /// An index with a name, a table and its columns, written in the way
@@ -95,7 +96,7 @@ impl Statement {
         match self {
             Statement::Table(sql) => match backend {
                 Backend::MySql => format!(
-                    "{} CHARACTER SET utf8mb4",
+                    "{} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
                     sql.replace(" TEXT ", " MEDIUMTEXT ")
                 ),
                 _ => sql.to_string(),
@@ -295,8 +296,7 @@ impl Database {
 
     /// Returns the version of the schema, `0` for an empty database.
     pub async fn version(&self) -> DatabaseResult<i64> {
-        sqlx::query("CREATE TABLE IF NOT EXISTS mailsis_schema (version BIGINT NOT NULL)")
-            .execute(&self.pool)
+        self.create("CREATE TABLE IF NOT EXISTS mailsis_schema (version BIGINT NOT NULL)")
             .await?;
         let row = sqlx::query("SELECT MAX(version) FROM mailsis_schema")
             .fetch_one(&self.pool)
@@ -306,9 +306,8 @@ impl Database {
 
     /// Brings the schema up to date, applying the migrations that are missing.
     ///
-    /// When another process migrates the same database at once and one of
-    /// the statements fails, the migration is taken as done as long as the
-    /// version recorded by the other process covers it.
+    /// A migration that was cut short, or that another process makes at
+    /// once, is picked up from what already exists.
     pub async fn migrate(&self) -> DatabaseResult<()> {
         let current = self.version().await?;
         for migration in MIGRATIONS
@@ -316,12 +315,9 @@ impl Database {
             .filter(|migration| migration.version > current)
         {
             for statement in migration.statements {
-                let sql = statement.sql(self.backend);
-                if let Err(error) = sqlx::query(&sql).execute(&self.pool).await {
-                    if self.version().await? >= migration.version {
-                        break;
-                    }
-                    return Err(error.into());
+                let created = self.create(&statement.sql(self.backend)).await;
+                if created.is_err() && !self.exists(statement).await? {
+                    return created;
                 }
             }
             if self.version().await? < migration.version {
@@ -334,10 +330,54 @@ impl Database {
         }
         Ok(())
     }
+
+    /// Runs a statement that creates a table or an index, again when it
+    /// fails, as PostgreSQL refuses one of two that create the same at once
+    /// even with `IF NOT EXISTS`, which then finds it there.
+    async fn create(&self, sql: &str) -> DatabaseResult<()> {
+        if sqlx::query(sql).execute(&self.pool).await.is_err() {
+            sqlx::query(sql).execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether an index that failed to be created is there already, which
+    /// only MySQL can't tell in the statement that creates it.
+    async fn exists(&self, statement: &Statement) -> DatabaseResult<bool> {
+        let (Backend::MySql, Statement::Index(name, table, _)) = (self.backend, statement) else {
+            return Ok(false);
+        };
+        let row = sqlx::query(
+            "SELECT COUNT(*) FROM information_schema.statistics \
+             WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ?",
+        )
+        .bind(*table)
+        .bind(*name)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.try_get::<i64, _>(0)? > 0)
+    }
+}
+
+/// Reads a text column of a row, which MySQL gives as bytes when its type is
+/// longer than `VARCHAR`.
+pub fn text_column(row: &AnyRow, column: &str) -> Result<String, sqlx::Error> {
+    if let Ok(text) = row.try_get::<String, _>(column) {
+        return Ok(text);
+    }
+    String::from_utf8(row.try_get::<Vec<u8>, _>(column)?).map_err(|error| {
+        sqlx::Error::ColumnDecode {
+            index: column.to_string(),
+            source: Box::new(error),
+        }
+    })
 }
 
 /// Writes the query of [`Database::upsert`] for the given backend, with `?`
 /// placeholders.
+///
+/// On MySQL a row left as it is is told apart by `INSERT IGNORE`, as the
+/// other way counts it as written.
 fn upsert(backend: Backend, table: &str, columns: &[&str], keys: &[&str], replace: bool) -> String {
     let insert = format!(
         "INSERT INTO {table} ({}) VALUES ({})",
@@ -360,7 +400,7 @@ fn upsert(backend: Backend, table: &str, columns: &[&str], keys: &[&str], replac
             "{insert} ON DUPLICATE KEY UPDATE {}",
             set(|column| format!("{column} = VALUES({column})"))
         ),
-        Backend::MySql => format!("{insert} ON DUPLICATE KEY UPDATE {0} = {0}", keys[0]),
+        Backend::MySql => insert.replacen("INSERT INTO", "INSERT IGNORE INTO", 1),
         _ if replace && !others.is_empty() => format!(
             "{insert} ON CONFLICT ({}) DO UPDATE SET {}",
             keys.join(", "),
@@ -673,6 +713,66 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn test_migrate_cut_short() {
+        let temp_dir = TempDir::new().unwrap();
+        let database = test_database(&temp_dir).await;
+        for statement in &MIGRATIONS[0].statements[..3] {
+            sqlx::query(&statement.sql(database.backend()))
+                .execute(database.pool())
+                .await
+                .unwrap();
+        }
+
+        // Ensure that a migration goes on from the tables and indexes there
+        database.migrate().await.unwrap();
+        assert_eq!(
+            database.version().await.unwrap(),
+            MIGRATIONS.last().unwrap().version
+        );
+    }
+
+    #[tokio::test]
+    async fn test_create() {
+        let temp_dir = TempDir::new().unwrap();
+        let database = test_database(&temp_dir).await;
+        database.create("CREATE TABLE t (a BIGINT)").await.unwrap();
+
+        // Ensure that a failure that stays is told, and isn't taken for done
+        let table = Statement::Table("CREATE TABLE t (a BIGINT)");
+        assert!(database
+            .create(&table.sql(database.backend()))
+            .await
+            .is_err());
+        assert!(!database.exists(&table).await.unwrap());
+        let index = Statement::Index("missing_a", "missing", "a");
+        assert!(!database.exists(&index).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_text_column() {
+        let temp_dir = TempDir::new().unwrap();
+        let database = test_database(&temp_dir).await;
+        let read = |sql: &'static str| {
+            let pool = database.pool().clone();
+            async move { sqlx::query(sql).fetch_one(&pool).await.unwrap() }
+        };
+
+        // Ensure that text reads the same given as text or as bytes, as MySQL does
+        let row = read("SELECT 'Olá' AS a, CAST('Olá' AS BLOB) AS b, 7 AS c").await;
+        assert_eq!(text_column(&row, "a").unwrap(), "Olá");
+        assert_eq!(text_column(&row, "b").unwrap(), "Olá");
+        assert!(text_column(&row, "c").is_err());
+        assert!(text_column(&row, "missing").is_err());
+
+        // Bytes that aren't text are refused
+        let row = read("SELECT X'FFFE' AS a").await;
+        assert!(matches!(
+            text_column(&row, "a"),
+            Err(sqlx::Error::ColumnDecode { .. })
+        ));
+    }
+
     #[test]
     fn test_statement_sql() {
         let index = Statement::Index("a_b", "a", "b, c");
@@ -690,7 +790,7 @@ mod tests {
         let table = Statement::Table("CREATE TABLE t (a TEXT NOT NULL)");
         assert_eq!(
             table.sql(Backend::MySql),
-            "CREATE TABLE t (a MEDIUMTEXT NOT NULL) CHARACTER SET utf8mb4"
+            "CREATE TABLE t (a MEDIUMTEXT NOT NULL) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
         );
         assert_eq!(
             table.sql(Backend::Postgres),
@@ -720,7 +820,7 @@ mod tests {
         );
         assert_eq!(
             upsert(Backend::MySql, "t", &["a", "b"], &["a"], false),
-            "INSERT INTO t (a, b) VALUES (?, ?) ON DUPLICATE KEY UPDATE a = a"
+            "INSERT IGNORE INTO t (a, b) VALUES (?, ?)"
         );
     }
 

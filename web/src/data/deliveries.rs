@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use mailsis_utils::{in_list, Database};
+use mailsis_utils::{in_list, text_column, Database};
 use serde::Serialize;
 use sqlx::{any::AnyRow, Row};
 use uuid::Uuid;
@@ -91,7 +91,7 @@ fn record_of(row: &AnyRow) -> DataResult<DeliveryRecord> {
         state: DeliveryState::parse(&row.try_get::<String, _>("state")?),
         attempts: row.try_get("attempts")?,
         next_try: row.try_get("next_try")?,
-        reason: row.try_get("reason")?,
+        reason: text_column(row, "reason")?,
         host: row.try_get("host")?,
         encrypted: row.try_get::<i64, _>("encrypted")? != 0,
         created: row.try_get("created")?,

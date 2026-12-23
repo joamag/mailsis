@@ -25,8 +25,8 @@ use sqlx::{any::AnyRow, Row};
 use tracing::{debug, info, warn};
 
 use crate::{
-    determine_match_type, escape_like, extract_pattern, in_list, matches_address, Database,
-    DatabaseError, MatchType, StorageEngine, StorageError, TypeRuleConfig,
+    determine_match_type, escape_like, extract_pattern, in_list, matches_address, text_column,
+    Database, DatabaseError, MatchType, StorageEngine, StorageError, TypeRuleConfig,
 };
 
 /// Result type for mailbox operations.
@@ -395,8 +395,8 @@ impl MessageEntry {
 
     /// Builds an entry from a row of the `messages` table, read with [`COLUMNS`].
     fn from_row(row: &AnyRow) -> MailboxResult<Self> {
-        let to_list: String = row.try_get("to_list")?;
-        let cc_list: String = row.try_get("cc_list")?;
+        let to_list = text_column(row, "to_list")?;
+        let cc_list = text_column(row, "cc_list")?;
         Ok(Self {
             id: row.try_get("id")?,
             folder: Folder::parse(&row.try_get::<String, _>("folder")?).unwrap_or(Folder::Inbox),
@@ -409,7 +409,7 @@ impl MessageEntry {
             },
             to: serde_json::from_str(&to_list).unwrap_or_default(),
             cc: serde_json::from_str(&cc_list).unwrap_or_default(),
-            subject: row.try_get("subject")?,
+            subject: text_column(row, "subject")?,
             preview: row.try_get("preview")?,
             size: row.try_get("size")?,
             files: row.try_get("files")?,

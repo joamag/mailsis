@@ -1,7 +1,6 @@
 //! The drafts of the users, one each, kept as the JSON the interface sent.
 
-use mailsis_utils::Database;
-use sqlx::Row;
+use mailsis_utils::{text_column, Database};
 
 use super::DataResult;
 
@@ -26,7 +25,7 @@ impl Drafts {
         .bind(account)
         .fetch_optional(self.database.pool())
         .await?;
-        row.map(|row| row.try_get("data")).transpose()
+        row.map(|row| text_column(&row, "data")).transpose()
     }
 
     /// Keeps the draft of an account, in place of the one before.

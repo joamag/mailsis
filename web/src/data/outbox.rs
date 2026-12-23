@@ -7,7 +7,7 @@
 //! whose release stopped halfway, as when the server stopped, is claimed
 //! again once that while is over.
 
-use mailsis_utils::Database;
+use mailsis_utils::{text_column, Database};
 use sqlx::Row;
 
 use super::DataResult;
@@ -98,10 +98,9 @@ impl Outbox {
             Ok(HeldEmail {
                 id: row.try_get("id")?,
                 account: row.try_get("account")?,
-                recipients: serde_json::from_str(&row.try_get::<String, _>("recipients")?)
+                recipients: serde_json::from_str(&text_column(row, "recipients")?)
                     .unwrap_or_default(),
-                uploads: serde_json::from_str(&row.try_get::<String, _>("uploads")?)
-                    .unwrap_or_default(),
+                uploads: serde_json::from_str(&text_column(row, "uploads")?).unwrap_or_default(),
             })
         })
         .collect()
