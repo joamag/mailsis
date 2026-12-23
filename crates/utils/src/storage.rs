@@ -18,6 +18,7 @@ use tokio::{
     fs::{self, File},
     io::AsyncWriteExt,
 };
+use tracing::warn;
 
 use crate::{EmailMessage, EmailMetadata};
 
@@ -89,7 +90,7 @@ pub trait StorageEngine: Send + Sync {
         &self,
         user: &str,
         message_id: &str,
-    ) -> impl std::future::Future<Output = StorageResult<String>> + Send;
+    ) -> impl std::future::Future<Output = StorageResult<Vec<u8>>> + Send;
 
     /// Lists all message IDs for a user.
     fn list(
@@ -172,8 +173,13 @@ async fn write_message(path: &Path, message: &EmailMessage) -> io::Result<()> {
         file.write_all(format!("Date: {}\r\n\r\n", Utc::now().to_rfc2822()).as_bytes())
             .await?;
     }
-    file.write_all(message.raw().as_bytes()).await?;
-    file.flush().await
+    file.write_all(message.raw()).await?;
+
+    file.flush().await?;
+
+    // Wait for the disk, as a sender told that the message was taken in
+    // doesn't keep it
+    file.sync_all().await
 }
 
 impl StorageEngine for FileStorageEngine {
@@ -194,7 +200,8 @@ impl StorageEngine for FileStorageEngine {
             return Err(error.into());
         }
 
-        // Store metadata if enabled
+        // Store metadata if enabled, going on without it when that fails, as
+        // the message is stored and an error would have it sent again
         if self.store_metadata {
             let metadata = EmailMetadata::new(
                 message.message_id.clone(),
@@ -203,18 +210,21 @@ impl StorageEngine for FileStorageEngine {
                 message.subject().to_string(),
                 file_path,
             );
-            metadata
-                .store_sqlite(&self.db_path)
-                .await
-                .map_err(|error| StorageError::EngineError(error.to_string()))?;
+            if let Err(error) = metadata.store_sqlite(&self.db_path).await {
+                warn!(
+                    message_id = %message.message_id,
+                    error = %error,
+                    "Failed to store metadata"
+                );
+            }
         }
 
         Ok(message.message_id.clone())
     }
 
-    async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<String> {
+    async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<Vec<u8>> {
         let path = self.message_path(user, message_id);
-        let content = fs::read_to_string(path).await?;
+        let content = fs::read(path).await?;
         Ok(content)
     }
 
@@ -329,14 +339,14 @@ impl StorageEngine for MemoryStorageEngine {
         Ok(message.message_id.clone())
     }
 
-    async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<String> {
+    async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<Vec<u8>> {
         let safe_user = Self::safe_user(user);
         let messages = self.messages.read().unwrap();
         let user_messages = messages.get(&safe_user).ok_or(StorageError::NotFound)?;
         let message = user_messages
             .get(message_id)
             .ok_or(StorageError::NotFound)?;
-        Ok(message.raw().to_string())
+        Ok(message.raw().to_vec())
     }
 
     async fn list(&self, user: &str) -> StorageResult<Vec<String>> {
@@ -391,6 +401,7 @@ mod tests {
             .retrieve("recipient@example.com", &message_id)
             .await
             .unwrap();
+        let content = String::from_utf8(content).unwrap();
 
         assert!(content.contains("Hello, World!"));
         assert!(content.contains("From: sender@example.com"));
@@ -401,6 +412,25 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec![format!("{message_id}.eml")]);
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_store_without_metadata_database() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = FileStorageEngine::new(temp_dir.path().to_path_buf());
+        let message = EmailMessage::new(
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            "Message".to_string(),
+        );
+        std::fs::create_dir(temp_dir.path().join("metadata.db")).unwrap();
+
+        // The message is stored, and an error would have it sent once more
+        let message_id = engine.store(&message).await.unwrap();
+        assert!(engine
+            .retrieve("user@example.com", &message_id)
+            .await
+            .is_ok());
     }
 
     #[tokio::test]
@@ -563,7 +593,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(content, "Hello, World!");
+        assert_eq!(content, b"Hello, World!");
         assert_eq!(engine.message_count("recipient@example.com"), 1);
     }
 
@@ -750,6 +780,7 @@ mod tests {
             .retrieve("recipient@example.com", "custom-id-123")
             .await
             .unwrap();
+        let content = String::from_utf8(content).unwrap();
         assert!(content.contains("Test body content"));
         assert!(content.contains("Subject: Test Subject"));
     }
@@ -771,7 +802,7 @@ mod tests {
             .retrieve("user+tag@example.com", &message_id)
             .await
             .unwrap();
-        assert_eq!(content, "Test message");
+        assert_eq!(content, b"Test message");
 
         // The internal safe_user normalization should handle special chars
         assert_eq!(engine.message_count("user+tag@example.com"), 1);

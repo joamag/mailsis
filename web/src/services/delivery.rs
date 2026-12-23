@@ -380,14 +380,14 @@ async fn command<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// Writes the content of an email as SMTP sends it: every line ending in
 /// CRLF, the lines that start with a dot with another one (RFC 5321).
-pub fn dot_stuff(raw: &str) -> Vec<u8> {
+pub fn dot_stuff(raw: &[u8]) -> Vec<u8> {
     let mut data = Vec::with_capacity(raw.len() + 64);
-    for line in raw.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.starts_with('.') {
+    for line in raw.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.starts_with(b".") {
             data.push(b'.');
         }
-        data.extend_from_slice(line.as_bytes());
+        data.extend_from_slice(line);
         data.extend_from_slice(b"\r\n");
     }
     data.extend_from_slice(b".\r\n");
@@ -400,7 +400,7 @@ async fn transaction<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     from: &str,
     recipient: &str,
-    raw: &str,
+    raw: &[u8],
 ) -> Result<(), Failure> {
     command(stream, &format!("MAIL FROM:<{from}>"), &[250]).await?;
     command(stream, &format!("RCPT TO:<{recipient}>"), &[250, 251]).await?;
@@ -426,7 +426,7 @@ pub async fn deliver_to(
     hostname: &str,
     from: &str,
     recipient: &str,
-    raw: &str,
+    raw: &[u8],
     tls: &TlsConnector,
 ) -> Result<bool, Failure> {
     let connection = timeout(WAIT, TcpStream::connect((host, port)))
@@ -467,7 +467,7 @@ async fn attempt(
     delivery: &Delivery,
     from: &str,
     recipient: &str,
-    raw: &str,
+    raw: &[u8],
 ) -> Result<(String, bool), (String, Failure)> {
     let servers = delivery
         .servers(&domain_of(recipient))
@@ -1000,12 +1000,12 @@ pub mod tests {
 
     #[test]
     fn test_dot_stuff() {
-        assert_eq!(dot_stuff("a\nb"), b"a\r\nb\r\n.\r\n");
+        assert_eq!(dot_stuff(b"a\nb"), b"a\r\nb\r\n.\r\n");
         assert_eq!(
-            dot_stuff("a\r\n.b\r\n..\r\n"),
+            dot_stuff(b"a\r\n.b\r\n..\r\n"),
             b"a\r\n..b\r\n...\r\n\r\n.\r\n"
         );
-        assert_eq!(dot_stuff("."), b"..\r\n.\r\n");
+        assert_eq!(dot_stuff(b"."), b"..\r\n.\r\n");
     }
 
     #[tokio::test]
@@ -1026,7 +1026,7 @@ pub mod tests {
         let mut client = BufReader::new(client);
         let result = timeout(
             Duration::from_secs(2),
-            transaction(&mut client, "nora@example.com", "a@b.c", "Hi"),
+            transaction(&mut client, "nora@example.com", "a@b.c", b"Hi"),
         )
         .await
         .expect("Waited for the answer to QUIT");
@@ -1044,7 +1044,7 @@ pub mod tests {
             "mx.example.com",
             "nora@example.com",
             "tomas@northpier.example",
-            "Subject: Hi\r\n\r\n.Dotted\r\nBody",
+            b"Subject: Hi\r\n\r\n.Dotted\r\nBody",
             &tls,
         )
         .await
@@ -1067,7 +1067,7 @@ pub mod tests {
             "mx.example.com",
             "nora@example.com",
             "tomas@northpier.example",
-            "Subject: Hi\r\n\r\nBody",
+            b"Subject: Hi\r\n\r\nBody",
             &tls,
         )
         .await
@@ -1094,7 +1094,7 @@ pub mod tests {
                 "mx.example.com",
                 "nora@example.com",
                 "nobody@northpier.example",
-                "Subject: Hi\r\n\r\nBody",
+                b"Subject: Hi\r\n\r\nBody",
                 &tls,
             )
             .await
@@ -1110,7 +1110,7 @@ pub mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let failure = deliver_to("127.0.0.1", port, "mx", "a@b.c", "d@e.f", "x", &tls)
+        let failure = deliver_to("127.0.0.1", port, "mx", "a@b.c", "d@e.f", b"x", &tls)
             .await
             .unwrap_err();
         assert!(matches!(failure, Failure::Transient(_)));
@@ -1124,7 +1124,7 @@ pub mod tests {
             let mut buffer = [0; 64];
             let _ = stream.read(&mut buffer).await;
         });
-        let failure = deliver_to("127.0.0.1", port, "mx", "a@b.c", "d@e.f", "x", &tls)
+        let failure = deliver_to("127.0.0.1", port, "mx", "a@b.c", "d@e.f", b"x", &tls)
             .await
             .unwrap_err();
         assert_eq!(failure, Failure::Permanent("Go away (554)".to_string()));

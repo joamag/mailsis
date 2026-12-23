@@ -305,10 +305,14 @@ impl MessageEntry {
     /// `Received` header, and lastly from the current time. The thread is
     /// the root of the `References` header, or the email itself, and is
     /// refined by [`Mailbox::index`] from the emails already indexed.
-    pub fn parse(id: &str, raw: &str, folder: Folder, rules: &[KindRule]) -> ParsedMessage {
-        let message = MessageParser::default()
-            .parse(raw.as_bytes())
-            .unwrap_or_default();
+    pub fn parse(
+        id: &str,
+        raw: impl AsRef<[u8]>,
+        folder: Folder,
+        rules: &[KindRule],
+    ) -> ParsedMessage {
+        let raw = raw.as_ref();
+        let message = MessageParser::default().parse(raw).unwrap_or_default();
 
         let from = message
             .from()
@@ -641,7 +645,7 @@ impl<S: StorageEngine> Mailbox<S> {
         &self,
         account: &str,
         id: &str,
-        raw: &str,
+        raw: impl AsRef<[u8]>,
         folder: Folder,
         seen: bool,
     ) -> MailboxResult<MessageEntry> {
@@ -749,7 +753,7 @@ impl<S: StorageEngine> Mailbox<S> {
     ///
     /// Only emails in the index are served, so that an identifier from
     /// outside can't reach a file that isn't one of the user's emails.
-    pub async fn raw(&self, account: &str, id: &str) -> MailboxResult<String> {
+    pub async fn raw(&self, account: &str, id: &str) -> MailboxResult<Vec<u8>> {
         if self.entry(account, id).await?.is_none() {
             return Err(MailboxError::NotFound);
         }
@@ -1750,19 +1754,43 @@ mod tests {
         ));
         let mailbox = Mailbox::new(database, storage, vec![]);
 
-        // A file that isn't valid UTF-8 is skipped, and the others indexed
+        // A file that can't be read is skipped, and the others indexed
         let user_dir = temp_dir.path().join("mailbox").join("nora_example_com");
         std::fs::create_dir_all(&user_dir).unwrap();
         std::fs::write(user_dir.join("good.eml"), "Subject: Good\r\n\r\nBody").unwrap();
-        std::fs::write(user_dir.join("bad.eml"), b"Subject: \xff\xfe\r\n\r\n").unwrap();
+        std::fs::create_dir(user_dir.join("bad.eml")).unwrap();
         let result = mailbox.sync(ACCOUNT).await.unwrap();
         assert_eq!(result.added, ids(&["good"]));
         assert!(mailbox.entry(ACCOUNT, "bad").await.unwrap().is_none());
 
         // It is tried again on the next sync
+        std::fs::remove_dir(user_dir.join("bad.eml")).unwrap();
         std::fs::write(user_dir.join("bad.eml"), "Subject: Fixed\r\n\r\n").unwrap();
         let result = mailbox.sync(ACCOUNT).await.unwrap();
         assert_eq!(result.added, ids(&["bad"]));
+    }
+
+    #[tokio::test]
+    async fn test_sync_keeps_bytes() {
+        let test = test_mailbox(vec![]).await;
+        let mailbox = &test.mailbox;
+        let raw = b"Subject: Latin\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\
+            Content-Transfer-Encoding: 8bit\r\n\r\nUm caf\xe9\r\n";
+        let message = EmailMessage::with_id(
+            "latin".to_string(),
+            "sender@example.com".to_string(),
+            ACCOUNT.to_string(),
+            String::new(),
+            raw.to_vec(),
+        );
+        mailbox.storage().store(&message).await.unwrap();
+
+        // The text is read in its own charset, and the email kept as it came
+        mailbox.sync(ACCOUNT).await.unwrap();
+        let entry = mailbox.entry(ACCOUNT, "latin").await.unwrap().unwrap();
+        assert_eq!(entry.preview, "Um café");
+        assert_eq!(entry.size, raw.len() as i64);
+        assert_eq!(mailbox.raw(ACCOUNT, "latin").await.unwrap(), raw);
     }
 
     #[tokio::test]
@@ -2040,7 +2068,7 @@ mod tests {
         mailbox.sync(ACCOUNT).await.unwrap();
         assert_eq!(
             mailbox.raw(ACCOUNT, "one").await.unwrap(),
-            "Subject: One\r\n\r\n1"
+            b"Subject: One\r\n\r\n1"
         );
 
         // A stored email that isn't in the index of the account is refused

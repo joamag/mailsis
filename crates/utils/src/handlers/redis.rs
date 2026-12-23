@@ -4,6 +4,8 @@
 //! implementation that serializes incoming emails as JSON and pushes them
 //! onto a Redis list via `LPUSH`. This is feature-gated behind `redis`.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 use tracing::{debug, error, info};
 
@@ -19,7 +21,7 @@ struct RedisEmailMessage<'a> {
     from: &'a str,
     to: &'a str,
     subject: &'a str,
-    raw: &'a str,
+    raw: Cow<'a, str>,
 }
 
 impl<'a> From<&'a EmailMessage> for RedisEmailMessage<'a> {
@@ -29,7 +31,7 @@ impl<'a> From<&'a EmailMessage> for RedisEmailMessage<'a> {
             from: &msg.from,
             to: &msg.to,
             subject: msg.subject(),
-            raw: msg.raw(),
+            raw: msg.raw_text(),
         }
     }
 }

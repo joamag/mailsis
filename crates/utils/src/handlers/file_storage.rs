@@ -140,6 +140,7 @@ mod tests {
             .retrieve("rcpt@example.com", &message.message_id)
             .await
             .unwrap();
+        let content = String::from_utf8(content).unwrap();
         assert!(content.contains("Subject: Test"));
         assert!(content.contains("Body content"));
     }
