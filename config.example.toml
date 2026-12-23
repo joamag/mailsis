@@ -1,4 +1,4 @@
-# Mailsis SMTP Server Configuration
+# Mailsis Server Configuration
 #
 # Copy this file to config.toml and adjust to your needs.
 # The config path can be overridden via the MAILSIS_CONFIG environment variable.
@@ -120,3 +120,72 @@ default = "local"
 # "reject" handler (see [smtp.handlers.reject] above) and set it as the
 # routing default: change the "default" field in [smtp.routing] to
 # "reject". Clients receive the rejection at RCPT TO time.
+
+# -- Mailbox --------------------------------------------------------
+#
+# Where the IMAP and web servers find the stored emails, and the
+# database that holds their folders, read and starred flags, and the
+# index used to list and search them. The database can be SQLite,
+# MySQL or PostgreSQL (the last two require: cargo build --features
+# mysql or postgres).
+
+[mailbox]
+path = "mailbox"                                    # Relative to project root
+database = "sqlite://mailbox/mailsis.db?mode=rwc"   # Or "mysql://..." or "postgres://..."
+
+# Each email gets a type (people, receipts, alerts or reading), guessed
+# from who sent it and how. Rules by sender address or domain set the
+# type of their emails instead, matched as the routing rules are.
+
+# [[mailbox.types]]
+# domain = "ci.example.com"
+# type = "alerts"
+
+# [[mailbox.types]]
+# address = "tickets@rail.example.com"
+# type = "receipts"
+
+# -- Web ------------------------------------------------------------
+#
+# The web server, which serves the interface built in web/ui and its
+# API. Without [web.tls] it serves plain HTTP, which only suits a
+# machine of one's own or a proxy that adds HTTPS in front of it.
+
+[web]
+host = "127.0.0.1"             # Address to bind
+port = 8080                    # Port to listen on
+ui = "web/ui/dist"             # The built interface (npm run build in web/ui)
+trusted_proxies = []           # Proxies whose X-Forwarded-For and -Proto are trusted
+
+# [web.tls]
+# cert = "certs/server.cert.pem"
+# key = "certs/server.key.pem"
+
+# -- Delivery -------------------------------------------------------
+#
+# How the emails written in the web interface leave. Each one waits a
+# few seconds, so that it can be undone. Recipients of the local domains
+# are Mailsis users, delivered through the routing above; the others are
+# sent to the mail servers of their domain, with STARTTLS when offered.
+# A delivery that fails for a while is tried again, waiting longer each
+# time, until it is given up.
+
+[delivery]
+local_domains = []             # The domains of the credentials file when empty
+hold = 6                       # Seconds an email waits before it leaves
+retries = [60, 300, 900, 1800, 3600]   # Seconds between tries, the last repeating
+give_up = 259200               # Seconds before a delivery is given up (3 days)
+
+# Sign the emails with DKIM, publishing the public key in DNS at
+# <selector>._domainkey.<domain>.
+
+# [delivery.dkim]
+# domain = "example.com"
+# selector = "mailsis"
+# key = "certs/dkim.key.pem"
+
+# Send the emails of a domain to a host of choice, in place of the mail
+# servers of its MX records, such as a relay or a test server.
+
+# [delivery.hosts]
+# "example.org" = "127.0.0.1:2526"

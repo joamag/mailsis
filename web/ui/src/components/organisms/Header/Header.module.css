@@ -1,0 +1,80 @@
+.header {
+    position: relative;
+    z-index: 12;
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    min-height: 62px;
+    padding: 10px 16px;
+}
+
+.logo {
+    flex: none;
+    margin: 0 22px 0 4px;
+}
+
+.space {
+    flex: 1;
+}
+
+/* Search opens the command box, without the sidebar. */
+.commands {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    padding: 7px 9px 7px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    color: var(--text-quiet);
+    transition: border-color var(--quick) var(--ease);
+}
+
+.commands:hover {
+    border-color: var(--accent);
+}
+
+.compose {
+    flex: none;
+}
+
+/* Search and Compose lose their words, and then the key, as the window narrows. */
+@container app (max-width: 1240px) {
+    .commands span {
+        display: none;
+    }
+}
+
+@container app (max-width: 1010px) {
+    .commands kbd {
+        display: none;
+    }
+
+    .commands {
+        padding: 7px 10px;
+    }
+}
+
+@media (max-width: 1060px) {
+    .logo {
+        margin-right: 8px;
+    }
+}
+
+@media (max-width: 820px) {
+    .header {
+        gap: 6px;
+        padding: 8px 12px 4px;
+    }
+
+    .commands {
+        padding: 7px 9px;
+    }
+
+    .logo {
+        display: none;
+    }
+}

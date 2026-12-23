@@ -1,0 +1,9 @@
+/dist
+/coverage
+/storybook-static
+
+# Written by npm, in its own format.
+package-lock.json
+
+# Markdown keeps its hand-written layout.
+*.md

@@ -1,0 +1,57 @@
+.raw {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+}
+
+.raw header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+}
+
+.raw header div {
+    flex: 1;
+}
+
+.raw h2 {
+    overflow: hidden;
+    font-size: 19px;
+    font-weight: 650;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.raw header p {
+    color: var(--text-quiet);
+}
+
+.raw pre {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 22px max(18px, (100vw - 1080px) / 2) 40px;
+    overflow: auto;
+    font:
+        14px/1.65 var(--font-mono),
+        monospace;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    tab-size: 4;
+}
+
+.raw pre:focus {
+    outline: none;
+}
+
+.raw pre b {
+    color: var(--link);
+    font-weight: 500;
+}

@@ -1,0 +1,47 @@
+[package]
+name = "mailsis-web"
+description = "Simple (yet efficient) web interface for reading and writing email."
+version = "0.2.4"
+authors = ["João Magalhães <joamag@gmail.com>"]
+license = "Apache-2.0"
+repository = "https://github.com/joamag/mailsis"
+keywords = ["email", "webmail", "smtp", "imap", "server"]
+readme = "../README.md"
+edition = "2021"
+rust-version = "1.89"
+
+[features]
+default = []
+mysql = ["mailsis-utils/mysql"]
+postgres = ["mailsis-utils/postgres"]
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = "0.26"
+tokio-stream = { version = "0.1", features = ["sync"] }
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["fs", "set-header", "compression-gzip"] }
+hyper = "1"
+hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
+sqlx = { version = "0.8", default-features = false, features = ["any"] }
+mail-parser = "0.11"
+mail-builder = "0.4"
+mail-auth = "0.7"
+uuid = { version = "1", features = ["v4"] }
+ammonia = "4"
+notify = "8"
+rand = "0.8"
+base64 = "0.22"
+sha2 = "0.10"
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "chrono"] }
+mailsis-utils = { path = "../crates/utils", version = "0.2.4" }
+
+[dev-dependencies]
+tempfile = "3.8"
+http-body-util = "0.1"

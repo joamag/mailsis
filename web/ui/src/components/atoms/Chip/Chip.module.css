@@ -1,0 +1,23 @@
+.chip {
+    margin-right: 8px;
+    padding: 2px 8px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-style: normal;
+    font-weight: 600;
+}
+
+.plain {
+    background: var(--hover);
+    color: var(--text-quiet);
+}
+
+.wait {
+    background: var(--wait-bg);
+    color: var(--wait);
+}
+
+.bad {
+    background: var(--bad-bg);
+    color: var(--bad);
+}

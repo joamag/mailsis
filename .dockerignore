@@ -3,3 +3,7 @@ mailbox
 
 smtp/mailbox
 smtp/examples/attachments
+web/ui/node_modules
+web/ui/dist
+web/ui/coverage
+web/ui/storybook-static

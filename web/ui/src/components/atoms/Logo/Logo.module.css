@@ -1,0 +1,30 @@
+.logo {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 0.22em;
+    flex: none;
+    height: 1.3em;
+    color: var(--text);
+}
+
+.mark {
+    display: block;
+    width: 1.24em;
+    height: 1.3em;
+}
+
+.mark svg {
+    width: 100%;
+    height: 100%;
+}
+
+.word {
+    flex: none;
+    width: 3.98em;
+    height: 0.74em;
+    margin-bottom: 0.1em;
+}
+
+.stop {
+    fill: var(--accent);
+}

@@ -1,0 +1,82 @@
+.veil {
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    background: var(--dim);
+    animation: fade var(--quick) var(--ease);
+}
+
+.box {
+    position: fixed;
+    top: 9%;
+    right: 0;
+    left: 0;
+    z-index: 40;
+    width: min(580px, calc(100% - 24px));
+    margin: 0 auto;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--bg);
+    box-shadow: 0 24px 80px #15080470;
+    animation: grow 0.18s var(--ease);
+}
+
+.field {
+    width: 100%;
+    padding: 17px 20px;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: none;
+    font-size: 18px;
+}
+
+.field:focus {
+    outline: none;
+}
+
+.options {
+    max-height: min(420px, 60vh);
+    padding: 8px;
+    overflow-y: auto;
+}
+
+.options button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    text-align: left;
+}
+
+.label {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.options [aria-selected="true"] {
+    background: var(--selected);
+}
+
+.options p {
+    padding: 14px;
+    color: var(--text-quiet);
+}
+
+@keyframes fade {
+    from {
+        opacity: 0;
+    }
+}
+
+@keyframes grow {
+    from {
+        opacity: 0;
+        transform: scale(0.97);
+    }
+}

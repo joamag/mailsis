@@ -5,13 +5,19 @@
 //! of rules (exact address, domain, wildcard domain, catch-all). Unmatched
 //! recipients fall through to a configurable default handler.
 
-use std::sync::Arc;
+use std::{collections::HashMap, error::Error, path::Path, sync::Arc};
+
+use tracing::info;
 
 use crate::{
     handler::{HandlerResult, MessageHandler},
     transformer::MessageTransformer,
-    EmailMessage,
+    EmailMessage, FileStorageHandler, HandlerConfig, MessageIdTransformer, RejectHandler,
+    SmtpConfig, TransformerConfig,
 };
+
+/// Header that records which routing rule and handler took a message.
+pub const ROUTE_HEADER: &str = "X-Mailsis-Route";
 
 /// The type of match for a routing rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,29 +44,37 @@ pub struct RoutingRule {
 impl RoutingRule {
     /// Tests if this rule matches the given recipient address.
     pub fn matches(&self, address: &str) -> bool {
-        match self.match_type {
-            MatchType::ExactAddress => address.eq_ignore_ascii_case(&self.pattern),
-            MatchType::Domain => {
-                if let Some(domain) = address.rsplit('@').next() {
-                    domain.eq_ignore_ascii_case(&self.pattern)
-                } else {
-                    false
-                }
+        matches_address(&self.match_type, &self.pattern, address)
+    }
+}
+
+/// Tests if an address matches a pattern of the given match type.
+///
+/// Shared by the routing rules and by the rules that set the type of an
+/// email from its sender.
+pub fn matches_address(match_type: &MatchType, pattern: &str, address: &str) -> bool {
+    match match_type {
+        MatchType::ExactAddress => address.eq_ignore_ascii_case(pattern),
+        MatchType::Domain => {
+            if let Some(domain) = address.rsplit('@').next() {
+                domain.eq_ignore_ascii_case(pattern)
+            } else {
+                false
             }
-            MatchType::WildcardDomain => {
-                let wildcard = self.pattern.strip_prefix("*.").unwrap_or(&self.pattern);
-                if let Some(domain) = address.rsplit('@').next() {
-                    // Match the domain itself or any subdomain
-                    domain.eq_ignore_ascii_case(wildcard)
-                        || domain
-                            .to_ascii_lowercase()
-                            .ends_with(&format!(".{}", wildcard.to_ascii_lowercase()))
-                } else {
-                    false
-                }
-            }
-            MatchType::CatchAll => true,
         }
+        MatchType::WildcardDomain => {
+            let wildcard = pattern.strip_prefix("*.").unwrap_or(pattern);
+            if let Some(domain) = address.rsplit('@').next() {
+                // Match the domain itself or any subdomain
+                domain.eq_ignore_ascii_case(wildcard)
+                    || domain
+                        .to_ascii_lowercase()
+                        .ends_with(&format!(".{}", wildcard.to_ascii_lowercase()))
+            } else {
+                false
+            }
+        }
+        MatchType::CatchAll => true,
     }
 }
 
@@ -132,14 +146,44 @@ impl MessageRouter {
         &self.default_transformers
     }
 
+    /// Describes the rule that routes the given recipient, in the way it is
+    /// written in the configuration, such as `domain = "example.com"`, or
+    /// `default` when no rule matches.
+    pub fn describe_rule(&self, recipient: &str) -> String {
+        for rule in &self.rules {
+            if rule.matches(recipient) {
+                return match rule.match_type {
+                    MatchType::ExactAddress => format!("address = \"{}\"", rule.pattern),
+                    _ => format!("domain = \"{}\"", rule.pattern),
+                };
+            }
+        }
+        "default".to_string()
+    }
+
     /// Routes a message to the appropriate handler based on the recipient address.
     ///
-    /// Applies transformers before dispatching to the handler.
+    /// Records how the message was received and which rule routed it, in the
+    /// `Received` and `X-Mailsis-Route` headers, and applies transformers
+    /// before dispatching to the handler. A message without any header is
+    /// left as it is, so that the storage still gives it its minimal headers.
     pub async fn route(&self, message: &mut EmailMessage) -> HandlerResult<()> {
+        let handler = self.resolve(&message.to);
+        if message.has_headers() {
+            let route = format!(
+                "{}; handler = {}",
+                self.describe_rule(&message.to),
+                handler.name()
+            );
+            message.prepend_header(ROUTE_HEADER, &route);
+            if let Some(received) = message.received.take() {
+                message.prepend_header("Received", &received);
+            }
+        }
+
         let transformers = self.resolve_transformers(&message.to);
         <crate::MessageIdTransformer as MessageTransformer>::apply(transformers, message).await;
 
-        let handler = self.resolve(&message.to);
         handler.handle(message).await
     }
 
@@ -204,6 +248,133 @@ pub fn extract_pattern(address: &Option<String>, domain: &Option<String>) -> Str
         .or(domain.as_ref())
         .cloned()
         .unwrap_or_default()
+}
+
+/// Builds a message router from the SMTP configuration.
+///
+/// Creates handler instances from the config and wires up routing rules.
+pub async fn build_router(
+    config: &SmtpConfig,
+    crate_root: &Path,
+) -> Result<MessageRouter, Box<dyn Error>> {
+    let mut handlers: HashMap<String, Arc<dyn MessageHandler>> = HashMap::new();
+
+    // Build handler instances from config
+    for (name, handler_config) in &config.handlers {
+        let handler: Arc<dyn MessageHandler> = match handler_config {
+            HandlerConfig::FileStorage { path, metadata } => {
+                let base_path = crate_root.join(path);
+                Arc::new(FileStorageHandler::new(base_path, *metadata)) as Arc<dyn MessageHandler>
+            }
+            #[cfg(feature = "redis")]
+            HandlerConfig::Redis { url, queue } => {
+                Arc::new(crate::RedisQueueHandler::new(url, queue.clone())?)
+                    as Arc<dyn MessageHandler>
+            }
+            #[cfg(not(feature = "redis"))]
+            HandlerConfig::Redis { .. } => {
+                return Err(
+                    format!("Handler '{name}' requires the 'redis' feature to be enabled").into(),
+                );
+            }
+            HandlerConfig::Reject { code, message } => {
+                Arc::new(RejectHandler::new(*code, message.clone())) as Arc<dyn MessageHandler>
+            }
+        };
+        info!(name = %name, "Registered handler");
+        handlers.insert(name.clone(), handler);
+    }
+
+    // Resolve default handler
+    let default_handler = handlers
+        .get(&config.routing.default)
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "Default handler '{}' not found in handlers config",
+                config.routing.default
+            )
+        })?;
+
+    // Build default transformers from config
+    let default_transformers =
+        build_transformers(&config.routing.transformers, &config.hostname).await;
+
+    // Build routing rules
+    let mut rules = Vec::new();
+    for rule_config in &config.routing.rules {
+        let handler = handlers.get(&rule_config.handler).cloned().ok_or_else(|| {
+            format!(
+                "Handler '{}' referenced in routing rule not found",
+                rule_config.handler
+            )
+        })?;
+
+        let match_type = determine_match_type(&rule_config.address, &rule_config.domain);
+        let pattern = extract_pattern(&rule_config.address, &rule_config.domain);
+        let transformers = rule_config
+            .transformers
+            .as_ref()
+            .map(|configs| build_transformers(configs, &config.hostname));
+        let transformers = match transformers {
+            Some(fut) => fut.await,
+            None => Vec::new(),
+        };
+
+        rules.push(RoutingRule {
+            match_type,
+            pattern,
+            handler,
+            transformers,
+            auth_required: rule_config.auth_required,
+        });
+    }
+
+    info!(
+        rules = rules.len(),
+        default = %config.routing.default,
+        "Router configured"
+    );
+    Ok(MessageRouter::new(
+        rules,
+        default_handler,
+        default_transformers,
+    ))
+}
+
+/// Builds transformer instances from their configuration.
+///
+/// The `hostname` parameter is used as the default `authserv_id` for the
+/// `email_auth` transformer when none is explicitly configured.
+pub async fn build_transformers(
+    configs: &[TransformerConfig],
+    hostname: &str,
+) -> Vec<Box<dyn MessageTransformer>> {
+    let mut transformers: Vec<Box<dyn MessageTransformer>> = Vec::with_capacity(configs.len());
+    for config in configs {
+        let transformer: Box<dyn MessageTransformer> = match config {
+            TransformerConfig::MessageId { domain } => {
+                Box::new(MessageIdTransformer::new(domain.clone()))
+            }
+            #[cfg(feature = "email-auth")]
+            TransformerConfig::EmailAuth { authserv_id } => {
+                let id = if authserv_id.is_empty() {
+                    hostname.to_string()
+                } else {
+                    authserv_id.clone()
+                };
+                Box::new(crate::EmailAuthTransformer::new(id).await)
+            }
+            #[cfg(not(feature = "email-auth"))]
+            TransformerConfig::EmailAuth { .. } => {
+                let _ = hostname;
+                tracing::warn!("email_auth transformer requires the 'email-auth' feature to be enabled, skipping");
+                continue;
+            }
+        };
+        transformers.push(transformer);
+    }
+    transformers
 }
 
 #[cfg(test)]
@@ -314,6 +485,41 @@ mod tests {
         assert!(rule.matches(""));
     }
 
+    #[test]
+    fn test_matches_address() {
+        assert!(matches_address(
+            &MatchType::ExactAddress,
+            "admin@example.com",
+            "Admin@Example.com"
+        ));
+        assert!(!matches_address(
+            &MatchType::ExactAddress,
+            "admin@example.com",
+            "admin@example.com.evil.org"
+        ));
+        assert!(matches_address(
+            &MatchType::Domain,
+            "example.com",
+            "user@example.com"
+        ));
+        assert!(!matches_address(
+            &MatchType::Domain,
+            "example.com",
+            "user@notexample.com"
+        ));
+        assert!(matches_address(
+            &MatchType::WildcardDomain,
+            "*.example.com",
+            "user@a.example.com"
+        ));
+        assert!(!matches_address(
+            &MatchType::WildcardDomain,
+            "*.example.com",
+            "user@notexample.com"
+        ));
+        assert!(matches_address(&MatchType::CatchAll, "*", "anyone"));
+    }
+
     #[tokio::test]
     async fn test_router_specificity_order() {
         let exact_handler = Arc::new(CountingHandler::new("exact"));
@@ -392,6 +598,78 @@ mod tests {
         router.route(&mut msg).await.unwrap();
         assert_eq!(catch_all_handler.count(), 1);
         assert_eq!(default_handler.count(), 0);
+    }
+
+    #[test]
+    fn test_describe_rule() {
+        let handler: Arc<dyn MessageHandler> = Arc::new(CountingHandler::new("test"));
+        let rule = |match_type, pattern: &str| RoutingRule {
+            match_type,
+            pattern: pattern.to_string(),
+            handler: handler.clone(),
+            transformers: vec![],
+            auth_required: None,
+        };
+        let router = MessageRouter::new(
+            vec![
+                rule(MatchType::ExactAddress, "admin@example.com"),
+                rule(MatchType::Domain, "example.com"),
+                rule(MatchType::WildcardDomain, "*.example.org"),
+            ],
+            handler.clone(),
+            vec![],
+        );
+        assert_eq!(
+            router.describe_rule("admin@example.com"),
+            "address = \"admin@example.com\""
+        );
+        assert_eq!(
+            router.describe_rule("user@example.com"),
+            "domain = \"example.com\""
+        );
+        assert_eq!(
+            router.describe_rule("user@a.example.org"),
+            "domain = \"*.example.org\""
+        );
+        assert_eq!(router.describe_rule("user@other.com"), "default");
+    }
+
+    #[tokio::test]
+    async fn test_route_records_headers() {
+        let handler = Arc::new(CountingHandler::new("file_storage"));
+        let router = MessageRouter::new(
+            vec![RoutingRule {
+                match_type: MatchType::Domain,
+                pattern: "example.com".to_string(),
+                handler: handler.clone(),
+                transformers: vec![],
+                auth_required: None,
+            }],
+            handler.clone(),
+            vec![],
+        );
+
+        let mut message = EmailMessage::from_raw(
+            "sender@test.com",
+            "user@example.com",
+            "Subject: Hi\r\n\r\nBody",
+        );
+        message.received = Some("from test.com by localhost with ESMTPS".to_string());
+        router.route(&mut message).await.unwrap();
+        assert_eq!(
+            message.raw(),
+            "Received: from test.com by localhost with ESMTPS\r\n\
+             X-Mailsis-Route: domain = \"example.com\"; handler = file_storage\r\n\
+             Subject: Hi\r\n\r\nBody"
+        );
+        assert!(message.received.is_none());
+
+        // A message without any header is routed as it came
+        let mut message = EmailMessage::from_raw("sender@test.com", "user@example.com", "Hello");
+        message.received = Some("from test.com by localhost with ESMTP".to_string());
+        router.route(&mut message).await.unwrap();
+        assert_eq!(message.raw(), "Hello");
+        assert_eq!(handler.count(), 2);
     }
 
     #[test]
@@ -486,5 +764,14 @@ mod tests {
             extract_pattern(&None, &Some("example.com".to_string())),
             "example.com"
         );
+    }
+
+    #[tokio::test]
+    async fn test_build_transformers_message_id() {
+        let configs = vec![TransformerConfig::MessageId {
+            domain: "example.com".to_string(),
+        }];
+        let transformers = build_transformers(&configs, "localhost").await;
+        assert_eq!(transformers.len(), 1);
     }
 }

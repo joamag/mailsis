@@ -1,0 +1,21 @@
+.seal {
+    padding: 3px 9px;
+    border: 1.5px solid;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 650;
+}
+
+.seal em {
+    margin-left: 5px;
+    font-style: normal;
+    font-weight: 450;
+}
+
+.passed {
+    color: var(--good);
+}
+
+.failed {
+    color: var(--bad);
+}

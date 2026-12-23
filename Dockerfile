@@ -1,3 +1,11 @@
+FROM --platform=$BUILDPLATFORM node:26-bookworm-slim AS interface
+
+WORKDIR /app/web/ui
+COPY web/ui/package.json web/ui/package-lock.json ./
+RUN npm ci
+COPY web/ui ./
+RUN npm run build
+
 FROM rust:1-bookworm AS builder
 
 RUN apt-get update && apt-get install -y \
@@ -16,10 +24,11 @@ RUN cargo build --all-targets --release
 
 FROM debian:bookworm-slim
 
-EXPOSE 2525 1430
+EXPOSE 2525 1430 8080
 
 ENV HOST=0.0.0.0
 ENV PORT=2525
+ENV WEB_HOST=0.0.0.0
 
 RUN apt-get update && apt-get install -y \
     ca-certificates \
@@ -29,6 +38,8 @@ RUN apt-get update && apt-get install -y \
 
 COPY --from=builder /app/target/release/mailsis-imap /usr/local/bin/mailsis-imap
 COPY --from=builder /app/target/release/mailsis-smtp /usr/local/bin/mailsis-smtp
+COPY --from=builder /app/target/release/mailsis-web /usr/local/bin/mailsis-web
+COPY --from=interface /app/web/ui/dist /usr/local/bin/web/ui/dist
 COPY --from=builder /app/certs /usr/local/bin/certs
 
 WORKDIR /usr/local/bin

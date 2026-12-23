@@ -10,10 +10,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 * Added the Mailsis logo, a hot-air balloon shaped like an envelope, shown in the README
+* Added a web interface to read and write email in the browser - [#21](https://github.com/joamag/mailsis/issues/21)
+* Added delivery of the emails written in it to other mail servers, signed with DKIM - [#21](https://github.com/joamag/mailsis/issues/21)
+* Added folders and read and starred flags, shared by the IMAP server and the web interface - [#21](https://github.com/joamag/mailsis/issues/21)
+* Added a description of the architecture, with diagrams of how the servers fit together and how email travels through them - [#21](https://github.com/joamag/mailsis/issues/21)
 
 ### Changed
 
 * Raised the minimum supported Rust version to 1.89
+* Made the IMAP server list the Inbox, Later, Sent, Archive and Trash folders - [#21](https://github.com/joamag/mailsis/issues/21)
+* Made the IMAP server need the database of the mailbox to start, and pick up new email on SELECT and NOOP - [#21](https://github.com/joamag/mailsis/issues/21)
+* Made the IMAP server mark an email read once its body is fetched - [#21](https://github.com/joamag/mailsis/issues/21)
+* Made the SMTP server record how each email was received and where it was routed - [#21](https://github.com/joamag/mailsis/issues/21)
 * Redesigned the README, with a sample session and a diagram of how emails are routed
 * Titles in the steps of the CI workflows
 
@@ -21,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * Fixed the build failing against the latest rustls release
 * Fixed the SMTP server crashing at startup when built with email authentication support
+* Fixed the IMAP session ending when a client fetches past the last email
 
 ## [0.2.4] - 2026-04-24
 

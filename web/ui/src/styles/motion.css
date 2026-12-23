@@ -1,0 +1,217 @@
+/*
+ * How the screen moves as it changes, in view transitions: only opacity
+ * and transforms, short, and never in the way of the next press. The
+ * moves are named on the root, as in data-move="open".
+ */
+
+::view-transition {
+    pointer-events: none;
+}
+
+::view-transition-group(*) {
+    animation-duration: var(--glide);
+    animation-timing-function: var(--ease);
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+    animation-duration: 0.14s;
+}
+
+/* What is on both screens is drawn once, at its real size, and only
+   travels, so no text is ever seen twice or stretched. */
+::view-transition-old(.solid) {
+    display: none;
+}
+
+::view-transition-new(.solid) {
+    width: 100%;
+    height: 100%;
+    overflow: clip;
+    opacity: 1;
+    mix-blend-mode: normal;
+    object-fit: none;
+    object-position: top left;
+    animation: none;
+}
+
+/* What is on one screen only comes or goes. */
+::view-transition-old(.solid):only-child {
+    display: block;
+    mix-blend-mode: normal;
+    animation: motion-gone 0.12s ease-out forwards;
+}
+
+::view-transition-new(.solid):only-child {
+    animation: motion-fade var(--enter) var(--ease);
+}
+
+::view-transition-new(pane) {
+    object-position: top center;
+}
+
+::view-transition-old(pane):only-child {
+    animation-duration: 0.07s;
+}
+
+::view-transition-group(.row),
+::view-transition-group(card),
+::view-transition-group(comp) {
+    overflow: clip;
+}
+
+/* The order of what moves: the highlight, the rows, the email and its
+   text, the switch, and the compose window over everything. */
+::view-transition-group(cur) {
+    z-index: 0;
+}
+
+::view-transition-group(card) {
+    z-index: 5;
+}
+
+::view-transition-group(pane) {
+    z-index: 6;
+}
+
+::view-transition-group(sw),
+::view-transition-group(write) {
+    z-index: 7;
+}
+
+::view-transition-group(thumb) {
+    z-index: 8;
+    animation-timing-function: var(--spring);
+}
+
+::view-transition-group(sw-list),
+::view-transition-group(sw-split),
+::view-transition-group(sw-focus) {
+    z-index: 9;
+}
+
+::view-transition-group(comp) {
+    z-index: 10;
+}
+
+/* The compose window rises from the bottom, and goes back down. */
+::view-transition-new(comp):only-child {
+    animation: motion-sheet var(--glide) var(--ease);
+}
+
+::view-transition-old(comp):only-child {
+    animation: motion-sheet-out 0.18s ease-in forwards;
+}
+
+/* The sidebar slides in from the left. */
+::view-transition-new(side):only-child {
+    animation: motion-side var(--glide) var(--ease);
+}
+
+::view-transition-old(side):only-child {
+    animation: motion-side-out 0.13s ease-in forwards;
+}
+
+/* Sending, the window folds into the basket of the balloon. */
+:root[data-move="send"]::view-transition-old(comp):only-child,
+:root[data-move="send"]::view-transition-old(write):only-child {
+    animation: motion-fold 0.32s cubic-bezier(0.5, 0, 0.2, 1) forwards;
+}
+
+/* A row that leaves slides to the right and fades. */
+:root[data-move="leave"]::view-transition-old(.row):only-child {
+    animation: motion-away 0.18s ease-in forwards;
+}
+
+/* New mail slides in from the top while the others make room. */
+:root[data-move="arrive"]::view-transition-new(.row):only-child {
+    animation: motion-arrive var(--glide) var(--ease);
+}
+
+/* The text of the next email comes from below, of the previous one from above. */
+:root[data-move="open"]::view-transition-new(pane):only-child,
+:root[data-move="next"]::view-transition-new(pane) {
+    animation: motion-up var(--enter) var(--ease);
+}
+
+:root[data-move="prev"]::view-transition-new(pane) {
+    animation: motion-down var(--enter) var(--ease);
+}
+
+@keyframes motion-fade {
+    from {
+        opacity: 0;
+    }
+}
+
+@keyframes motion-gone {
+    to {
+        opacity: 0;
+    }
+}
+
+@keyframes motion-sheet {
+    from {
+        opacity: 0;
+        transform: translateY(60%);
+    }
+}
+
+@keyframes motion-sheet-out {
+    to {
+        opacity: 0;
+        transform: translateY(60%);
+    }
+}
+
+@keyframes motion-side {
+    from {
+        opacity: 0;
+        transform: translateX(-60%);
+    }
+}
+
+@keyframes motion-side-out {
+    to {
+        opacity: 0;
+        transform: translateX(-60%);
+    }
+}
+
+@keyframes motion-away {
+    to {
+        opacity: 0;
+        transform: translateX(60px);
+    }
+}
+
+@keyframes motion-fold {
+    70% {
+        opacity: 1;
+    }
+    to {
+        opacity: 0;
+        transform: translate(var(--fold-x), var(--fold-y)) scale(0.12);
+    }
+}
+
+@keyframes motion-arrive {
+    from {
+        opacity: 0;
+        transform: translateY(-100%);
+    }
+}
+
+@keyframes motion-up {
+    from {
+        opacity: 0;
+        transform: translateY(18px);
+    }
+}
+
+@keyframes motion-down {
+    from {
+        opacity: 0;
+        transform: translateY(-18px);
+    }
+}

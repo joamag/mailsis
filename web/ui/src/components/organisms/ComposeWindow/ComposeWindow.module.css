@@ -1,0 +1,180 @@
+.window {
+    position: absolute;
+    right: 24px;
+    bottom: 0;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    width: min(520px, calc(100% - 32px));
+    height: min(540px, calc(100% - 20px));
+    overflow: hidden;
+    border-radius: var(--radius-card) var(--radius-card) 0 0;
+    background: var(--bg);
+    box-shadow:
+        0 8px 50px var(--shade),
+        0 0 0 1px var(--line);
+    view-transition-name: comp;
+    view-transition-class: solid;
+}
+
+.window header {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding: 4px 8px 4px 18px;
+    background: var(--brown);
+    color: var(--cream);
+}
+
+.window header button:hover {
+    background: #4a2a20;
+}
+
+.title {
+    flex: 1;
+    overflow: hidden;
+    padding: 9px 0;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.window header .title:hover {
+    background: none;
+}
+
+.body {
+    flex: 1;
+    min-height: 80px;
+    padding: 16px 18px;
+    border: 0;
+    background: none;
+    font-size: 16px;
+    line-height: 1.6;
+    resize: none;
+}
+
+.body:focus {
+    outline: none;
+}
+
+.files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0;
+    padding: 0 18px 8px;
+    list-style: none;
+}
+
+.files li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 2px 2px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-field);
+}
+
+.files small {
+    color: var(--text-quiet);
+}
+
+.files button {
+    width: 30px;
+    height: 30px;
+}
+
+.window footer {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 18px;
+}
+
+.window footer small {
+    color: var(--text-quiet);
+}
+
+.space {
+    flex: 1;
+}
+
+/* Minimised, it is its title alone. */
+.small {
+    width: 300px;
+    height: 46px;
+}
+
+/* A file dragged over it is welcome. */
+.dragging {
+    box-shadow:
+        0 8px 50px var(--shade),
+        0 0 0 2px var(--accent);
+}
+
+/* Maximised, it is in the middle, over the app dimmed and blurred. */
+.veil {
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    background: var(--dim);
+    backdrop-filter: blur(3px);
+    animation: fade 0.4s var(--ease);
+}
+
+@media (min-width: 821px) {
+    .big {
+        position: fixed;
+        top: max(24px, 6vh);
+        right: max(28px, calc(50% - 560px));
+        bottom: max(24px, 6vh);
+        left: max(28px, calc(50% - 560px));
+        z-index: 21;
+        width: auto;
+        height: auto;
+        border-radius: var(--radius-window);
+        box-shadow:
+            0 24px 80px #15080470,
+            0 0 0 1px var(--line);
+    }
+
+    .big header {
+        min-height: 52px;
+        padding: 6px 10px 6px 24px;
+    }
+
+    .big .body {
+        padding: 22px 24px;
+        font-size: 17.5px;
+    }
+}
+
+/* On phones, the compose window fills the screen. */
+@media (max-width: 820px) {
+    .window,
+    .big {
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        border-radius: 0;
+    }
+
+    .small {
+        inset: auto 10px 12px auto;
+        width: 220px;
+        height: 46px;
+        border-radius: 14px;
+    }
+
+    .window footer small {
+        display: none;
+    }
+}
+
+@keyframes fade {
+    from {
+        opacity: 0;
+    }
+}

@@ -1,14 +1,15 @@
 use std::{error::Error, path::PathBuf, sync::Arc};
 
 use mailsis_utils::{
-    get_crate_root, uid_fetch_range_str, AuthEngine, FileStorageEngine, MemoryAuthEngine,
+    get_crate_root, load_config, resolve_url, uid_fetch_range_str, AuthEngine, Database,
+    FileStorageEngine, Folder, KindRule, Mailbox, MailboxConfig, MemoryAuthEngine, MessageEntry,
     StorageEngine,
 };
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
 };
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 const HOST: &str = "127.0.0.1";
 const PORT: u16 = 1430;
@@ -20,6 +21,7 @@ struct IMAPSession<A: AuthEngine, S: StorageEngine> {
     safe_username: Option<String>,
     auth_engine: Arc<A>,
     storage_engine: Arc<S>,
+    index: Option<Arc<Mailbox<S>>>,
 }
 
 impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
@@ -31,7 +33,15 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
             safe_username: None,
             auth_engine,
             storage_engine,
+            index: None,
         }
+    }
+
+    /// Uses the index of the mailbox for folders and flags, shared with the
+    /// web interface, instead of serving every stored email as the inbox.
+    fn with_index(mut self, index: Arc<Mailbox<S>>) -> Self {
+        self.index = Some(index);
+        self
     }
 }
 
@@ -118,8 +128,24 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
     ) -> Result<(), Box<dyn Error>> {
         if parts.len() >= 3 {
             if parts[3] == "\"*\"" {
-                self.write_response(writer, "*", "LIST", "(\\HasNoChildren) \"/\" \"INBOX\"")
-                    .await?;
+                if self.index.is_some() {
+                    for folder in Folder::ALL {
+                        self.write_response(
+                            writer,
+                            "*",
+                            "LIST",
+                            &format!(
+                                "({}) \"/\" \"{}\"",
+                                folder_attributes(folder),
+                                folder.name()
+                            ),
+                        )
+                        .await?;
+                    }
+                } else {
+                    self.write_response(writer, "*", "LIST", "(\\HasNoChildren) \"/\" \"INBOX\"")
+                        .await?;
+                }
             }
             self.write_response(writer, tag, "OK", "LIST completed")
                 .await?;
@@ -138,8 +164,24 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
     ) -> Result<(), Box<dyn Error>> {
         if parts.len() >= 2 {
             let mailbox_name = parts[2].trim_matches('"').to_string();
+            if self.index.is_some() && Folder::parse(&mailbox_name).is_none() {
+                self.write_response(
+                    writer,
+                    tag,
+                    "NO",
+                    &format!("mailbox \"{mailbox_name}\" does not exist"),
+                )
+                .await?;
+                return Ok(());
+            }
             self.mailbox = Some(mailbox_name.clone());
-            let messages = match self.search_messages("").await.ok() {
+            let synced = self.sync_index().await.is_ok();
+            let messages = if synced {
+                self.search_messages("").await.ok()
+            } else {
+                None
+            };
+            let messages = match messages {
                 Some(messages) => messages,
                 None => {
                     self.mailbox = None;
@@ -153,8 +195,12 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
                     return Ok(());
                 }
             };
-            self.write_response(writer, "*", "FLAGS", "(\\Seen)")
-                .await?;
+            let flags = if self.index.is_some() {
+                "(\\Seen \\Flagged)"
+            } else {
+                "(\\Seen)"
+            };
+            self.write_response(writer, "*", "FLAGS", flags).await?;
             self.write_response(writer, "*", &messages.len().to_string(), "EXISTS")
                 .await?;
             self.write_response(writer, tag, "OK", "SELECT completed")
@@ -300,13 +346,24 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
         tag: &str,
         parts: &[&str],
     ) -> Result<(), Box<dyn Error>> {
-        let messages = self.search_messages("").await?;
+        let entries = match &self.index {
+            Some(index) => Some(self.folder_entries(index).await?),
+            None => None,
+        };
+        let messages = match &entries {
+            Some(entries) => entries.iter().map(|entry| entry.id.clone()).collect(),
+            None => self.search_messages("").await?,
+        };
+        let mut read = Vec::new();
 
         // Obtain the range of UIDs that are meant to be fetched, converting
         // the string based IMAP range into a rust one
+        // Fetch only the messages that exist, as a client may ask past the
+        // last one, or of a folder with none
         let range = uid_fetch_range_str(parts[3], messages.len() as u32).ok_or("Invalid range")?;
-        let (start, end) = ((*range.start() - 1) as usize, (*range.end() - 1) as usize);
-        let messages_range = &messages[start..=end];
+        let start = (*range.start()).max(1) as usize - 1;
+        let end = (*range.end() as usize).min(messages.len());
+        let messages_range = messages.get(start..end).unwrap_or_default();
 
         // Save the message indices in a hashmap for faster lookup
         let message_indices: std::collections::HashMap<_, _> = messages
@@ -315,22 +372,43 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
             .map(|(idx, msg)| (msg, idx))
             .collect();
 
+        // Read the content only when it is asked for
+        let content = parts[4..]
+            .iter()
+            .any(|part| part.trim_start_matches('(').starts_with("BODY"));
+
         for message in messages_range {
             let index = message_indices[&message];
-            let contents = self.fetch_message(message).await.unwrap();
+            let contents = if content {
+                match self.fetch_message(message).await {
+                    Ok(contents) => contents,
+                    Err(error) => {
+                        warn!(id = %message, error = %error, "Skipped unreadable email");
+                        continue;
+                    }
+                }
+            } else {
+                String::new()
+            };
             let slices = parts[4..]
                 .iter()
                 .filter_map(|s| {
                     let trimmed = s.trim_matches(['(', ')']);
                     match trimmed {
-                        "FLAGS" => Some("FLAGS (\\Unseen)".to_string()),
+                        "FLAGS" => Some(match &entries {
+                            Some(entries) => format!("FLAGS ({})", message_flags(&entries[index])),
+                            None => "FLAGS (\\Unseen)".to_string(),
+                        }),
                         "RFC822.SIZE" => Some(format!("RFC822.SIZE {}", message.len())),
                         "BODY.PEEK[HEADER.FIELDS" => Some(format!(
                             "BODY[HEADER.FIELDS (To From Subject)] {{{}}}\r\n{}",
                             contents.len(),
                             contents
                         )),
-                        "BODY[]" => Some(format!("BODY[] {{{}}}\r\n{}", contents.len(), contents)),
+                        "BODY[]" => {
+                            read.push(message.clone());
+                            Some(format!("BODY[] {{{}}}\r\n{}", contents.len(), contents))
+                        }
                         _ => None,
                     }
                 })
@@ -343,6 +421,17 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
                 format!("FETCH (UID {} {})", index + 1, slices).as_str(),
             )
             .await?;
+        }
+
+        // Mark an email as read once its body is fetched, as every other
+        // client of the mailbox does
+        if let Some(index) = &self.index {
+            if !read.is_empty() {
+                index
+                    .set_seen(self.username(), &read, true)
+                    .await
+                    .map_err(|error| format!("Failed to mark messages as read: {error}"))?;
+            }
         }
         self.write_response(writer, tag, "OK", "UID FETCH completed")
             .await?;
@@ -366,18 +455,57 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
         writer: &mut W,
         tag: &str,
     ) -> Result<(), Box<dyn Error>> {
+        // Bring the index in line with the stored files, as clients send a
+        // NOOP to learn of new email
+        if let Err(error) = self.sync_index().await {
+            warn!(error = %error, "Failed to sync messages");
+        }
         self.write_response(writer, tag, "OK", "NOOP completed")
             .await?;
         Ok(())
     }
 
     async fn search_messages(&self, _criteria: &str) -> Result<Vec<String>, Box<dyn Error>> {
+        if let Some(index) = &self.index {
+            let entries = self.folder_entries(index).await?;
+            return Ok(entries.into_iter().map(|entry| entry.id).collect());
+        }
         let messages = self
             .storage_engine
             .list(self.safe_username())
             .await
             .map_err(|error| format!("Failed to list messages: {error}"))?;
         Ok(messages)
+    }
+
+    /// Brings the index of the user in line with the stored files, which
+    /// happens on SELECT, EXAMINE and NOOP rather than on every command.
+    async fn sync_index(&self) -> Result<(), Box<dyn Error>> {
+        if let Some(index) = &self.index {
+            index
+                .sync(self.username())
+                .await
+                .map_err(|error| format!("Failed to sync messages: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// Returns the emails of the selected folder, the inbox by default,
+    /// oldest first, as the index holds them.
+    async fn folder_entries(
+        &self,
+        index: &Mailbox<S>,
+    ) -> Result<Vec<MessageEntry>, Box<dyn Error>> {
+        let folder = self
+            .mailbox
+            .as_deref()
+            .and_then(Folder::parse)
+            .unwrap_or(Folder::Inbox);
+        let entries = index
+            .entries(self.username(), folder)
+            .await
+            .map_err(|error| format!("Failed to list messages: {error}"))?;
+        Ok(entries)
     }
 
     async fn fetch_message(&self, message_id: &str) -> Result<String, Box<dyn Error>> {
@@ -422,6 +550,33 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
     fn safe_username(&self) -> &str {
         self.safe_username.as_deref().unwrap_or("")
     }
+
+    fn username(&self) -> &str {
+        self.username.as_deref().unwrap_or("")
+    }
+}
+
+/// Returns the attributes of a folder in a `LIST` response, with the
+/// special uses of RFC 6154 that let clients find the sent and trash folders.
+fn folder_attributes(folder: Folder) -> &'static str {
+    match folder {
+        Folder::Sent => "\\HasNoChildren \\Sent",
+        Folder::Archive => "\\HasNoChildren \\Archive",
+        Folder::Trash => "\\HasNoChildren \\Trash",
+        _ => "\\HasNoChildren",
+    }
+}
+
+/// Returns the flags of an email in a `FETCH` response.
+fn message_flags(entry: &MessageEntry) -> String {
+    let mut flags = Vec::new();
+    if entry.seen {
+        flags.push("\\Seen");
+    }
+    if entry.starred {
+        flags.push("\\Flagged");
+    }
+    flags.join(" ")
 }
 
 /// The main entry point of the Mailsis IMAP server.
@@ -456,7 +611,42 @@ async fn main() -> Result<(), Box<dyn Error>> {
         error!(error = %error, "Failed to load credentials");
         error
     })?);
-    let storage_engine = Arc::new(FileStorageEngine::new(crate_root.join("mailbox")));
+
+    // Load the mailbox configuration, shared with the web interface, from
+    // the same file as the SMTP server, falling back to the defaults
+    let config_path = std::env::var("MAILSIS_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| crate_root.join("config.toml"));
+    let mailbox_config = load_config(&config_path)
+        .map(|config| config.mailbox)
+        .unwrap_or_else(|error| {
+            warn!(
+                path = %config_path.display(),
+                error = %error,
+                "Could not load config, using defaults"
+            );
+            MailboxConfig::default()
+        });
+
+    let storage_engine = Arc::new(FileStorageEngine::new(
+        crate_root.join(&mailbox_config.path),
+    ));
+    let database = Database::connect(&resolve_url(&mailbox_config.database, &crate_root))
+        .await
+        .map_err(|error| {
+            error!(error = %error, "Failed to connect to the database");
+            error
+        })?;
+    database.migrate().await.map_err(|error| {
+        error!(error = %error, "Failed to migrate the database");
+        error
+    })?;
+    let rules = mailbox_config
+        .types
+        .iter()
+        .map(KindRule::from_config)
+        .collect();
+    let index = Arc::new(Mailbox::new(database, storage_engine.clone(), rules));
 
     info!(address = %listening, "Mailsis-IMAP started");
 
@@ -467,8 +657,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         })?;
         let auth_engine = auth_engine.clone();
         let storage_engine = storage_engine.clone();
+        let index = index.clone();
         tokio::spawn(async move {
-            if let Err(error) = handle_client(stream, auth_engine, storage_engine).await {
+            if let Err(error) = handle_client(stream, auth_engine, storage_engine, index).await {
                 error!(error = %error, "IMAP session failed");
             }
         });
@@ -479,11 +670,12 @@ async fn handle_client<A: AuthEngine + 'static, S: StorageEngine + 'static>(
     stream: TcpStream,
     auth_engine: Arc<A>,
     storage_engine: Arc<S>,
+    index: Arc<Mailbox<S>>,
 ) -> Result<(), Box<dyn Error>> {
     let (r, mut w) = stream.into_split();
     let mut reader = BufReader::new(r);
     let mut line = String::new();
-    let mut session = IMAPSession::new(auth_engine, storage_engine);
+    let mut session = IMAPSession::new(auth_engine, storage_engine).with_index(index);
 
     session
         .write_response(&mut w, "*", "OK", "Mailsis IMAP ready")
@@ -530,7 +722,8 @@ fn load_credentials(path: &str) -> std::io::Result<MemoryAuthEngine> {
 mod tests {
     use std::{collections::HashMap, sync::Arc};
 
-    use mailsis_utils::{MemoryAuthEngine, MemoryStorageEngine, StorageEngine};
+    use mailsis_utils::{EmailMessage, MemoryAuthEngine, MemoryStorageEngine, StorageEngine};
+    use tempfile::TempDir;
     use tokio::io::{duplex, AsyncReadExt, BufReader};
 
     use super::*;
@@ -541,6 +734,41 @@ mod tests {
         let auth = Arc::new(MemoryAuthEngine::from_map(map));
         let storage = Arc::new(MemoryStorageEngine::new());
         IMAPSession::new(auth, storage)
+    }
+
+    /// Returns a session signed in as `user@example.com`, whose folders and
+    /// flags come from an index with two emails in the inbox.
+    async fn test_indexed_session(
+        temp_dir: &TempDir,
+    ) -> IMAPSession<MemoryAuthEngine, MemoryStorageEngine> {
+        let session = test_session();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            temp_dir.path().join("test.db").display()
+        );
+        let database = Database::connect(&url).await.unwrap();
+        database.migrate().await.unwrap();
+        let storage = session.storage_engine.clone();
+        for (id, date) in [
+            ("first", "Fri, 18 Dec 2026 10:00:00 +0000"),
+            ("second", "Fri, 18 Dec 2026 11:00:00 +0000"),
+        ] {
+            let raw = format!("Subject: {id}\r\nDate: {date}\r\n\r\nBody");
+            let message = EmailMessage::with_id(
+                id.to_string(),
+                "sender@example.com".to_string(),
+                "user@example.com".to_string(),
+                String::new(),
+                raw,
+            );
+            storage.store(&message).await.unwrap();
+        }
+        let index = Arc::new(Mailbox::new(database, storage, vec![]));
+        let mut session = session.with_index(index);
+        session.authenticated = true;
+        session.username = Some("user@example.com".to_string());
+        session.safe_username = Some("user_example_com".to_string());
+        session
     }
 
     #[tokio::test]
@@ -646,6 +874,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_imap_noop_syncs() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        let (_, mut server) = duplex(1024);
+        let parts = vec!["A1", "SELECT", "INBOX"];
+        session
+            .handle_select(&mut server, "A1", &parts)
+            .await
+            .unwrap();
+        let message = EmailMessage::with_id(
+            "third".to_string(),
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            String::new(),
+            "Subject: third\r\n\r\nBody".to_string(),
+        );
+        session.storage_engine.store(&message).await.unwrap();
+
+        // A new email shows up on the next NOOP, not on every command
+        assert_eq!(session.search_messages("").await.unwrap().len(), 2);
+        session.handle_noop(&mut server, "A2").await.unwrap();
+        assert_eq!(session.search_messages("").await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
     async fn test_imap_unknown_command() {
         let mut session = test_session();
 
@@ -732,6 +985,212 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_imap_list_folders() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+
+        let (mut client, mut server) = duplex(1024);
+        let parts = vec!["A1", "LIST", "\"\"", "\"*\""];
+        session
+            .handle_list(&mut server, "A1", &parts)
+            .await
+            .unwrap();
+        drop(server);
+
+        let mut output = String::new();
+        client.read_to_string(&mut output).await.unwrap();
+        assert!(output.contains("* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n"));
+        assert!(output.contains("* LIST (\\HasNoChildren) \"/\" \"Later\"\r\n"));
+        assert!(output.contains("* LIST (\\HasNoChildren \\Sent) \"/\" \"Sent\"\r\n"));
+        assert!(output.contains("* LIST (\\HasNoChildren \\Archive) \"/\" \"Archive\"\r\n"));
+        assert!(output.contains("* LIST (\\HasNoChildren \\Trash) \"/\" \"Trash\"\r\n"));
+        assert!(output.contains("A1 OK LIST completed"));
+    }
+
+    #[tokio::test]
+    async fn test_imap_select_folder() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+
+        let (mut client, mut server) = duplex(1024);
+        let parts = vec!["A1", "SELECT", "INBOX"];
+        session
+            .handle_select(&mut server, "A1", &parts)
+            .await
+            .unwrap();
+        drop(server);
+
+        let mut output = String::new();
+        client.read_to_string(&mut output).await.unwrap();
+        assert!(output.contains("* FLAGS (\\Seen \\Flagged)"));
+        assert!(output.contains("* 2 EXISTS"));
+        assert!(output.contains("A1 OK SELECT completed"));
+
+        // Another folder holds only the emails moved to it
+        let index = session.index.clone().unwrap();
+        index
+            .move_to("user@example.com", &["second".to_string()], Folder::Archive)
+            .await
+            .unwrap();
+        let (mut client, mut server) = duplex(1024);
+        let parts = vec!["A2", "SELECT", "\"Archive\""];
+        session
+            .handle_select(&mut server, "A2", &parts)
+            .await
+            .unwrap();
+        drop(server);
+
+        let mut output = String::new();
+        client.read_to_string(&mut output).await.unwrap();
+        assert!(output.contains("* 1 EXISTS"));
+        assert_eq!(session.mailbox.as_deref(), Some("Archive"));
+    }
+
+    #[tokio::test]
+    async fn test_imap_select_unknown_folder() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+
+        let (mut client, mut server) = duplex(1024);
+        let parts = vec!["A1", "SELECT", "Spam"];
+        session
+            .handle_select(&mut server, "A1", &parts)
+            .await
+            .unwrap();
+        drop(server);
+
+        let mut output = String::new();
+        client.read_to_string(&mut output).await.unwrap();
+        assert!(output.contains("A1 NO mailbox \"Spam\" does not exist"));
+        assert!(session.mailbox.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_imap_uid_fetch_flags() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        session.mailbox = Some("INBOX".to_string());
+        let index = session.index.clone().unwrap();
+        index.sync("user@example.com").await.unwrap();
+        index
+            .set_starred("user@example.com", &["second".to_string()], true)
+            .await
+            .unwrap();
+
+        let (mut client, mut server) = duplex(4096);
+        let parts = vec!["A1", "UID", "FETCH", "1:*", "(FLAGS)"];
+        session
+            .handle_uid_fetch(&mut server, "A1", &parts)
+            .await
+            .unwrap();
+        drop(server);
+
+        let mut output = String::new();
+        client.read_to_string(&mut output).await.unwrap();
+        assert!(output.contains("* 1 FETCH (UID 1 FLAGS ())"));
+        assert!(output.contains("* 2 FETCH (UID 2 FLAGS (\\Flagged))"));
+        assert!(output.contains("A1 OK UID FETCH completed"));
+
+        // Fetching only the flags leaves the emails unread
+        let entries = index
+            .entries("user@example.com", Folder::Inbox)
+            .await
+            .unwrap();
+        assert!(entries.iter().all(|entry| !entry.seen));
+    }
+
+    #[tokio::test]
+    async fn test_imap_uid_fetch_body_marks_read() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        session.mailbox = Some("INBOX".to_string());
+        let index = session.index.clone().unwrap();
+        index.sync("user@example.com").await.unwrap();
+
+        let (mut client, mut server) = duplex(4096);
+        let parts = vec!["A1", "UID", "FETCH", "1", "(BODY[])"];
+        session
+            .handle_uid_fetch(&mut server, "A1", &parts)
+            .await
+            .unwrap();
+        drop(server);
+
+        let mut output = String::new();
+        client.read_to_string(&mut output).await.unwrap();
+        assert!(output.contains("Subject: first"));
+
+        let first = index
+            .entry("user@example.com", "first")
+            .await
+            .unwrap()
+            .unwrap();
+        let second = index
+            .entry("user@example.com", "second")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first.seen);
+        assert!(!second.seen);
+    }
+
+    #[tokio::test]
+    async fn test_imap_uid_fetch_without_file() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        session.mailbox = Some("INBOX".to_string());
+        let index = session.index.clone().unwrap();
+        index.sync("user@example.com").await.unwrap();
+        session
+            .storage_engine
+            .delete("user@example.com", "first")
+            .await
+            .unwrap();
+
+        // An email without its file still tells its flags, and only its
+        // content is left out
+        for (fetched, expected) in [
+            ("(FLAGS)", vec!["* 1 FETCH", "* 2 FETCH"]),
+            ("(BODY[])", vec!["* 2 FETCH"]),
+        ] {
+            let (mut client, mut server) = duplex(4096);
+            let parts = vec!["A1", "UID", "FETCH", "1:*", fetched];
+            session
+                .handle_uid_fetch(&mut server, "A1", &parts)
+                .await
+                .unwrap();
+            drop(server);
+
+            let mut output = String::new();
+            client.read_to_string(&mut output).await.unwrap();
+            assert_eq!(output.matches(" FETCH (UID").count(), expected.len());
+            assert!(expected.iter().all(|line| output.contains(line)));
+            assert!(output.contains("A1 OK UID FETCH completed"));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_imap_uid_fetch_out_of_range() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        session.mailbox = Some("Archive".to_string());
+
+        // A folder with no email, or a range past the last one, fetches nothing
+        for range in ["1:*", "5:9", "3"] {
+            let (mut client, mut server) = duplex(4096);
+            let parts = vec!["A1", "UID", "FETCH", range, "(FLAGS)"];
+            session
+                .handle_uid_fetch(&mut server, "A1", &parts)
+                .await
+                .unwrap();
+            drop(server);
+
+            let mut output = String::new();
+            client.read_to_string(&mut output).await.unwrap();
+            assert_eq!(output, "A1 OK UID FETCH completed\r\n", "{range}");
+        }
+    }
+
+    #[tokio::test]
     async fn test_imap_create() {
         let mut session = test_session();
         session.safe_username = Some("testuser".to_string());
@@ -796,6 +1255,37 @@ mod tests {
 
         session.safe_username = Some("user_at_example".to_string());
         assert_eq!(session.safe_username(), "user_at_example");
+    }
+
+    #[test]
+    fn test_imap_username() {
+        let mut session = test_session();
+        assert_eq!(session.username(), "");
+
+        session.username = Some("user@example.com".to_string());
+        assert_eq!(session.username(), "user@example.com");
+    }
+
+    #[test]
+    fn test_folder_attributes() {
+        assert_eq!(folder_attributes(Folder::Inbox), "\\HasNoChildren");
+        assert_eq!(folder_attributes(Folder::Later), "\\HasNoChildren");
+        assert_eq!(folder_attributes(Folder::Sent), "\\HasNoChildren \\Sent");
+        assert_eq!(
+            folder_attributes(Folder::Archive),
+            "\\HasNoChildren \\Archive"
+        );
+        assert_eq!(folder_attributes(Folder::Trash), "\\HasNoChildren \\Trash");
+    }
+
+    #[test]
+    fn test_message_flags() {
+        let mut entry = MessageEntry::parse("id", "Subject: x\r\n\r\ny", Folder::Inbox, &[]).entry;
+        assert_eq!(message_flags(&entry), "");
+        entry.seen = true;
+        assert_eq!(message_flags(&entry), "\\Seen");
+        entry.starred = true;
+        assert_eq!(message_flags(&entry), "\\Seen \\Flagged");
     }
 
     #[test]

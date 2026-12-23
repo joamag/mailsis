@@ -26,6 +26,9 @@ A message goes in through one server and comes out through the other. This is a 
 - File-system based, allowing for easy integration with existing systems
 - Routing of incoming emails by address or domain, to local storage or to a [Redis](https://redis.io) queue
 - Optional verification of SPF, DKIM and DMARC for incoming emails
+- A web interface to read and write email in the browser, in a list, side by side or one at a time
+- Delivery of the emails written in it to other mail servers, signed with DKIM and tried again for up to 3 days
+- Folders, read and starred flags kept in SQLite, MySQL or PostgreSQL, the same for IMAP and the web interface
 
 ## Quick Start
 
@@ -50,10 +53,26 @@ python smtp/examples/smtp_client.py
 python imap/examples/imap_client.py
 ```
 
+To read and write email in the browser instead, build the interface once ([Node.js](https://nodejs.org) 24 or newer) and run the web server:
+
+```bash
+(cd web/ui && npm ci && npm run build)
+cargo run -p mailsis-web
+```
+
+Then open `http://127.0.0.1:8080` and sign in with one of the users of `passwords/example.txt`.
+
 | Server | Crate | Default address | Encryption | Commands |
 | --- | --- | --- | --- | --- |
 | SMTP | [mailsis-smtp](https://crates.io/crates/mailsis-smtp) | `127.0.0.1:2525` | `STARTTLS` | `EHLO`, `HELO`, `STARTTLS`, `AUTH LOGIN`, `MAIL`, `RCPT`, `DATA`, `RSET`, `QUIT` |
 | IMAP | [mailsis-imap](https://crates.io/crates/mailsis-imap) | `127.0.0.1:1430` | `None` | `CAPABILITY`, `LOGIN`, `LIST`, `SELECT`, `EXAMINE`, `STATUS`, `CREATE`, `SEARCH`, `FETCH`, `UID FETCH`, `NOOP`, `LOGOUT` |
+| Web | `mailsis-web` | `127.0.0.1:8080` | `TLS`, optional | The interface, and its JSON API under `/api` |
+
+## Architecture
+
+<img src="https://raw.githubusercontent.com/joamag/mailsis/master/res/architecture.svg" alt="How the pieces of Mailsis fit together: the SMTP, web and IMAP servers, the routing and the mailbox they share, and the folder and database underneath" width="820" />
+
+The SMTP, IMAP and web servers share the routing, the mailbox and the users of `mailsis-utils`. Email that comes in over SMTP is stored in the mailbox folder, indexed in the database and read through IMAP or the web interface, and the emails written in the interface go out through the same routing, or to the mail servers of their domain. See [the architecture](https://github.com/joamag/mailsis/blob/master/docs/architecture.md) for how an email travels through them, and how the web server and its interface are built inside.
 
 ## How it works
 
@@ -162,7 +181,44 @@ cargo run -p mailsis-imap
 
 By default, the IMAP server listens on `127.0.0.1:1430`. You can override the bind address with `HOST` and `PORT` environment variables.
 
-Authentication uses `passwords/example.txt` and messages are read from `mailbox/`.
+Authentication uses `passwords/example.txt` and messages are read from `mailbox/`. It lists the Inbox, Later, Sent, Archive and Trash folders, with the read and starred flags of the web interface.
+
+## Web Interface
+
+Run the web server from the workspace root, once the interface is built:
+
+```bash
+cargo run -p mailsis-web
+```
+
+It serves the interface built in `web/ui/dist` and its API, and signs users in with the same credentials as the SMTP and IMAP servers. Emails are read from the mailbox folder, with their folders and flags kept in the database of `[mailbox]`, and new mail shows up as soon as it arrives.
+
+| Setting | Default | Override | Meaning |
+| --- | --- | --- | --- |
+| `web.host` | `127.0.0.1` | `WEB_HOST` | Address to bind |
+| `web.port` | `8080` | `WEB_PORT` | Port to listen on |
+| `web.ui` | `web/ui/dist` | | The built interface |
+| `web.tls` | | | Certificate and key to serve HTTPS, plain HTTP without them |
+| `web.trusted_proxies` | `[]` | | Addresses of the proxies in front, whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted |
+| `mailbox.database` | `sqlite://mailbox/mailsis.db?mode=rwc` | | SQLite, or MySQL and PostgreSQL with the `mysql` and `postgres` features |
+
+Emails written in the interface wait 6 seconds before they leave, so that they can be undone. Recipients of the local domains are delivered through the routing rules, like any email the SMTP server takes in, and the others go to the mail servers of their domain, over `STARTTLS` when offered, and signed with DKIM when `[delivery.dkim]` names a key. A delivery that fails is tried again for up to 3 days, and the interface tells where each email stands. See `[delivery]` in `config.example.toml` for every option.
+
+The interface is a React and TypeScript project in `web/ui`. Run it with live reloading, next to the web server, which answers its API:
+
+```bash
+cd web/ui
+npm ci
+npm run dev
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm run build` | Builds the interface into `dist` |
+| `npm test` | Runs the tests |
+| `npm run test:coverage` | Runs the tests, with their coverage |
+| `npm run lint` | Lints the code |
+| `npm run storybook` | Shows every component on its own, in Storybook |
 
 ## Examples
 

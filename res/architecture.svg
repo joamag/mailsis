@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 700" width="1120" height="700" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" role="img" aria-label="How the pieces of Mailsis fit together: the SMTP, web and IMAP servers, the routing and the mailbox they share, and the folder and database underneath">
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#FF6C2E"/></marker></defs>
+  <rect width="1120" height="700" rx="12" fill="#2C1510"/>
+  <rect x="90" y="40" width="220" height="84" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="200" y="76" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="middle">Other servers</text>
+  <text x="200" y="101" fill="#D2AC9A" font-size="15.5" text-anchor="middle">and mail clients</text>
+  <rect x="450" y="40" width="220" height="84" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="560" y="76" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="middle">Browser</text>
+  <text x="560" y="101" fill="#D2AC9A" font-size="15.5" text-anchor="middle">the web interface</text>
+  <rect x="810" y="40" width="220" height="84" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="920" y="76" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="middle">Reader</text>
+  <text x="920" y="101" fill="#D2AC9A" font-size="15.5" text-anchor="middle">mail client</text>
+  <rect x="90" y="180" width="220" height="110" rx="10" fill="#FF6C2E" stroke="#FF6C2E" stroke-width="1.5"/>
+  <text x="200" y="217.5" fill="#2C1510" font-size="18" font-weight="700" text-anchor="middle">SMTP server</text>
+  <text x="200" y="242.5" fill="#2C1510" font-size="15.5" text-anchor="middle">port 2525</text>
+  <text x="200" y="265.5" fill="#2C1510" font-size="14.5" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">mailsis-smtp</text>
+  <rect x="450" y="180" width="220" height="110" rx="10" fill="#FF6C2E" stroke="#FF6C2E" stroke-width="1.5"/>
+  <text x="560" y="217.5" fill="#2C1510" font-size="18" font-weight="700" text-anchor="middle">Web server</text>
+  <text x="560" y="242.5" fill="#2C1510" font-size="15.5" text-anchor="middle">port 8080</text>
+  <text x="560" y="265.5" fill="#2C1510" font-size="14.5" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">mailsis-web</text>
+  <rect x="810" y="180" width="220" height="110" rx="10" fill="#FF6C2E" stroke="#FF6C2E" stroke-width="1.5"/>
+  <text x="920" y="217.5" fill="#2C1510" font-size="18" font-weight="700" text-anchor="middle">IMAP server</text>
+  <text x="920" y="242.5" fill="#2C1510" font-size="15.5" text-anchor="middle">port 1430</text>
+  <text x="920" y="265.5" fill="#2C1510" font-size="14.5" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">mailsis-imap</text>
+  <rect x="64" y="344" width="992" height="164" rx="14" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="6 6"/>
+  <text x="435" y="432" fill="#D2AC9A" font-size="15.5" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">mailsis-utils</text>
+  <rect x="90" y="372" width="220" height="108" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="200" y="408.5" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="middle">Routing</text>
+  <text x="200" y="433.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">rules, transformers</text>
+  <text x="200" y="456.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">and handlers</text>
+  <rect x="760" y="372" width="240" height="108" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="880" y="408.5" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="middle">Mailbox</text>
+  <text x="880" y="433.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">the index of folders,</text>
+  <text x="880" y="456.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">flags and threads</text>
+  <rect x="90" y="548" width="220" height="90" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="200" y="587" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="middle">Mailbox folder</text>
+  <text x="200" y="612" fill="#D2AC9A" font-size="15.5" text-anchor="middle">.eml files</text>
+  <rect x="450" y="548" width="220" height="90" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="560" y="575.5" fill="#FFEFE4" font-size="18" font-weight="700" text-anchor="middle">Database</text>
+  <text x="560" y="600.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">SQLite, MySQL</text>
+  <text x="560" y="623.5" fill="#D2AC9A" font-size="15.5" text-anchor="middle">or PostgreSQL</text>
+  <path d="M200 124V176" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="212" y="157" fill="#D2AC9A" font-size="14" text-anchor="start">SMTP</text>
+  <path d="M500 180V152H290V128" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="395" y="145" fill="#D2AC9A" font-size="14" text-anchor="middle">delivery</text>
+  <path d="M560 128V176" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="572" y="157" fill="#D2AC9A" font-size="14" text-anchor="start">HTTP, events</text>
+  <path d="M920 180V128" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="932" y="157" fill="#D2AC9A" font-size="14" text-anchor="start">IMAP</text>
+  <path d="M200 290V368" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <path d="M500 290V318H260V368" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="380" y="338" fill="#D2AC9A" font-size="14" text-anchor="middle">local recipients</text>
+  <path d="M620 294V318H840V368" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="730" y="338" fill="#D2AC9A" font-size="14" text-anchor="middle">read, flag, move</text>
+  <path d="M920 372V294" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <path d="M200 480V544" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="212" y="532" fill="#D2AC9A" font-size="14" text-anchor="start" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">file_storage</text>
+  <path d="M560 294V544" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="572" y="532" fill="#D2AC9A" font-size="14" text-anchor="start">sessions, drafts, outbox</text>
+  <path d="M820 480V593H674" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="745" y="585" fill="#D2AC9A" font-size="14" text-anchor="middle">index</text>
+  <path d="M200 638V666H940V484" fill="none" stroke="#FF6C2E" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="560" y="660" fill="#D2AC9A" font-size="14" text-anchor="middle">read as they arrive</text>
+  <g transform="translate(1010 548) scale(0.19)"><path d="M190 326L186 370M250 326L254 370" fill="none" stroke="#FFC7A5" stroke-width="5" stroke-linecap="round"/><path d="M86 42C152 30 288 30 354 42C380 48 394 68 392 96C398 160 398 222 390 264C386 288 366 302 342 304C288 308 152 308 98 304C74 302 54 288 50 264C42 222 42 160 48 96C46 68 60 48 86 42Z" fill="#FFF3EA"/><path d="M184 302H256L246 326H194Z" fill="#FFC7A5"/><path d="M62 56L220 146L378 56" fill="none" stroke="#FF6C2E" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/><g transform="rotate(6 344 252)"><rect x="322" y="226" width="44" height="52" fill="#FF6C2E"/><rect x="330" y="236" width="28" height="32" fill="none" stroke="#FFF3EA" stroke-width="4"/></g><circle cx="180.1" cy="190" r="25.65" fill="#FFFFFF"/><circle cx="182.95" cy="192.10" r="14.25" fill="#2C1510"/><circle cx="188.90" cy="185.20" r="4.8" fill="#FFFFFF"/><circle cx="259.9" cy="190" r="25.65" fill="#FFFFFF"/><circle cx="262.75" cy="192.10" r="14.25" fill="#2C1510"/><circle cx="268.70" cy="185.20" r="4.8" fill="#FFFFFF"/><ellipse cx="149.7" cy="226.1" rx="16.15" ry="9.5" fill="#FF6C2E" opacity=".22"/><ellipse cx="290.3" cy="226.1" rx="16.15" ry="9.5" fill="#FF6C2E" opacity=".22"/><path d="M199.1 228Q220 247 240.9 228" fill="none" stroke="#2C1510" stroke-width="7.6" stroke-linecap="round"/><path d="M220 326C236 342 240 356 231 367C226 373 214 373 209 367C200 356 204 342 220 326Z" fill="#FFB45C"/><path d="M220 344C227 352 227 361 222 366C220 368 218 368 216 366C213 361 213 352 220 344Z" fill="#FFF1C4"/><g transform="rotate(14 266 352)"><rect x="240" y="332" width="54" height="35.64" rx="3.78" fill="#FFF6EF" stroke="#2C1510" stroke-width="7"/><path d="M244 337L267 354.1L290 337" fill="#FFDCC6" stroke="#2C1510" stroke-width="7" stroke-linejoin="round"/></g><path d="M182 372H258L251 428Q250 436 242 436H198Q190 436 189 428Z" fill="#FFC7A5"/><path d="M200 384V430M220 384V432M240 384V430" fill="none" stroke="#2C1510" stroke-width="4" opacity=".3"/><path d="M176 364H264Q270 364 270 370V376Q270 382 264 382H176Q170 382 170 376V370Q170 364 176 364Z" fill="#FF6C2E"/></g>
+</svg>

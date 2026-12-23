@@ -7,6 +7,8 @@
 
 use std::{collections::HashMap, fmt::Display, fs::read_to_string, io, sync::Arc};
 
+use sha2::{Digest, Sha256};
+
 /// Result type for authentication operations.
 pub type AuthResult<T> = Result<T, AuthError>;
 
@@ -47,6 +49,11 @@ pub trait AuthEngine: Send + Sync + Default {
 
     /// Checks if a user exists in the authentication store.
     fn user_exists(&self, username: &str) -> AuthResult<bool>;
+
+    /// Returns a digest of the credentials of a user, which changes when
+    /// they change, or nothing for a user that doesn't exist, so that what
+    /// was granted with older credentials can be told apart.
+    fn fingerprint(&self, username: &str) -> AuthResult<Option<String>>;
 }
 
 /// In-memory authentication engine using a HashMap.
@@ -116,6 +123,11 @@ impl MemoryAuthEngine {
     pub fn is_empty(&self) -> bool {
         self.credentials.is_empty()
     }
+
+    /// Returns the names of the users, in no particular order.
+    pub fn users(&self) -> impl Iterator<Item = &str> {
+        self.credentials.keys().map(String::as_str)
+    }
 }
 
 impl Default for MemoryAuthEngine {
@@ -135,6 +147,15 @@ impl AuthEngine for MemoryAuthEngine {
 
     fn user_exists(&self, username: &str) -> AuthResult<bool> {
         Ok(self.credentials.contains_key(username))
+    }
+
+    fn fingerprint(&self, username: &str) -> AuthResult<Option<String>> {
+        Ok(self.credentials.get(username).map(|password| {
+            format!(
+                "{:x}",
+                Sha256::digest(format!("{username}\0{password}").as_bytes())
+            )
+        }))
     }
 }
 
@@ -196,6 +217,20 @@ mod tests {
         let engine = MemoryAuthEngine::from_map(map);
         assert!(engine.user_exists("testuser").unwrap());
         assert!(!engine.user_exists("nonexistent").unwrap());
+    }
+
+    #[test]
+    fn test_memory_engine_fingerprint() {
+        let mut engine = MemoryAuthEngine::new();
+        engine.add_user("user".to_string(), "pass".to_string());
+        let first = engine.fingerprint("user").unwrap().unwrap();
+        assert_eq!(first.len(), 64);
+        assert_eq!(engine.fingerprint("user").unwrap().unwrap(), first);
+        assert_eq!(engine.fingerprint("nonexistent").unwrap(), None);
+
+        // A new password gives another fingerprint
+        engine.add_user("user".to_string(), "other".to_string());
+        assert_ne!(engine.fingerprint("user").unwrap().unwrap(), first);
     }
 
     #[test]
@@ -286,5 +321,17 @@ mod tests {
         engine.add_user("user".to_string(), "pass".to_string());
         assert!(!engine.is_empty());
         assert_eq!(engine.len(), 1);
+    }
+
+    #[test]
+    fn test_memory_engine_users() {
+        let mut engine = MemoryAuthEngine::new();
+        assert_eq!(engine.users().count(), 0);
+
+        engine.add_user("nora@example.com".to_string(), "pass".to_string());
+        engine.add_user("ravi@example.com".to_string(), "pass".to_string());
+        let mut users: Vec<&str> = engine.users().collect();
+        users.sort();
+        assert_eq!(users, vec!["nora@example.com", "ravi@example.com"]);
     }
 }

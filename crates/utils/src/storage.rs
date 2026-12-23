@@ -4,7 +4,14 @@
 //! [`FileStorageEngine`] (filesystem-backed) and [`MemoryStorageEngine`]
 //! (in-memory, for testing) as concrete implementations.
 
-use std::{collections::HashMap, error::Error, fmt::Display, io, path::PathBuf, sync::RwLock};
+use std::{
+    collections::HashMap,
+    error::Error,
+    fmt::Display,
+    io,
+    path::{Path, PathBuf},
+    sync::RwLock,
+};
 
 use chrono::Utc;
 use tokio::{
@@ -48,6 +55,20 @@ impl From<io::Error> for StorageError {
             StorageError::Io(error)
         }
     }
+}
+
+/// Returns the name under which the emails of a user are stored, with
+/// every character that is not an ASCII letter or digit replaced by `_`,
+/// so that `nora@example.com` is stored as `nora_example_com`.
+///
+/// # Examples
+///
+/// ```rust
+/// assert_eq!(mailsis_utils::safe_user("nora@example.com"), "nora_example_com");
+/// assert_eq!(mailsis_utils::safe_user("../etc"), "___etc");
+/// ```
+pub fn safe_user(user: &str) -> String {
+    user.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
 }
 
 /// Trait for storage engines.
@@ -129,8 +150,7 @@ impl FileStorageEngine {
 
     /// Returns the path to a user's mailbox directory.
     fn user_path(&self, user: &str) -> PathBuf {
-        let safe_user = user.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
-        self.base_path.join(safe_user)
+        self.base_path.join(safe_user(user))
     }
 
     /// Returns the path to a specific message file.
@@ -139,25 +159,40 @@ impl FileStorageEngine {
     }
 }
 
+/// Writes a message to a new file at `path`.
+async fn write_message(path: &Path, message: &EmailMessage) -> io::Result<()> {
+    let mut file = File::create(path).await?;
+
+    // Add minimal headers if not a valid MIME message
+    if !message.has_headers() {
+        file.write_all(format!("From: {}\r\n", message.from).as_bytes())
+            .await?;
+        file.write_all(format!("To: {}\r\n", message.to).as_bytes())
+            .await?;
+        file.write_all(format!("Date: {}\r\n\r\n", Utc::now().to_rfc2822()).as_bytes())
+            .await?;
+    }
+    file.write_all(message.raw().as_bytes()).await?;
+    file.flush().await
+}
+
 impl StorageEngine for FileStorageEngine {
     async fn store(&self, message: &EmailMessage) -> StorageResult<String> {
         let user_dir = self.user_path(&message.to);
         fs::create_dir_all(&user_dir).await?;
 
+        // Write to a hidden file and move it into place once complete, so that
+        // a watcher or a sync never reads a message that is half written
         let file_path = self.message_path(&message.to, &message.message_id);
-        let mut file = File::create(&file_path).await?;
-
-        // Add minimal headers if not a valid MIME message
-        if !message.has_headers() {
-            file.write_all(format!("From: {}\r\n", message.from).as_bytes())
-                .await?;
-            file.write_all(format!("To: {}\r\n", message.to).as_bytes())
-                .await?;
-            file.write_all(format!("Date: {}\r\n\r\n", Utc::now().to_rfc2822()).as_bytes())
-                .await?;
+        let partial_path = user_dir.join(format!(".{}.partial", message.message_id));
+        let stored = match write_message(&partial_path, message).await {
+            Ok(()) => fs::rename(&partial_path, &file_path).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = stored {
+            let _ = fs::remove_file(&partial_path).await;
+            return Err(error.into());
         }
-        file.write_all(message.raw().as_bytes()).await?;
-        file.flush().await?;
 
         // Store metadata if enabled
         if self.store_metadata {
@@ -186,8 +221,9 @@ impl StorageEngine for FileStorageEngine {
     async fn list(&self, user: &str) -> StorageResult<Vec<String>> {
         let user_dir = self.user_path(user);
 
-        // Return empty list if directory doesn't exist
-        if !user_dir.exists() {
+        // Return empty list if directory doesn't exist, and fail when it
+        // can't be told, rather than take every message for gone
+        if !fs::try_exists(&user_dir).await? {
             return Ok(Vec::new());
         }
 
@@ -280,7 +316,7 @@ impl MemoryStorageEngine {
 
     /// Normalizes a user identifier to a safe key.
     fn safe_user(user: &str) -> String {
-        user.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        safe_user(user)
     }
 }
 
@@ -358,6 +394,35 @@ mod tests {
 
         assert!(content.contains("Hello, World!"));
         assert!(content.contains("From: sender@example.com"));
+
+        // Only the complete file is left, moved into place
+        let names: Vec<String> = std::fs::read_dir(temp_dir.path().join("recipient_example_com"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec![format!("{message_id}.eml")]);
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_store_failure() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = FileStorageEngine::without_metadata(temp_dir.path().to_path_buf());
+        let message = EmailMessage::new(
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            "Message".to_string(),
+        );
+        let user_dir = temp_dir.path().join("user_example_com");
+        let taken = format!("{}.eml", message.message_id);
+        std::fs::create_dir_all(user_dir.join(&taken).join("inside")).unwrap();
+
+        // A message that can't be moved into place leaves nothing behind
+        assert!(engine.store(&message).await.is_err());
+        let names: Vec<String> = std::fs::read_dir(&user_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec![taken]);
     }
 
     #[tokio::test]
@@ -383,6 +448,17 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert!(messages.contains(&id1));
         assert!(messages.contains(&id2));
+
+        // A message still being written isn't listed
+        std::fs::write(
+            temp_dir
+                .path()
+                .join("user_example_com")
+                .join(".id3.partial"),
+            "Half",
+        )
+        .unwrap();
+        assert_eq!(engine.list("user@example.com").await.unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -422,6 +498,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_file_storage_list_unreachable() {
+        let temp_dir = TempDir::new().unwrap();
+        let base = temp_dir.path().join("mailbox");
+        std::fs::write(&base, "not a folder").unwrap();
+        let engine = FileStorageEngine::without_metadata(base);
+
+        // A folder that can't be told apart from a missing one is an error
+        assert!(engine.list("user@example.com").await.is_err());
+    }
+
+    #[tokio::test]
     async fn test_file_storage_create_mailbox() {
         let temp_dir = TempDir::new().unwrap();
         let engine = FileStorageEngine::without_metadata(temp_dir.path().to_path_buf());
@@ -442,6 +529,14 @@ mod tests {
             StorageError::EngineError("test".to_string()).to_string(),
             "Storage error: test"
         );
+    }
+
+    #[test]
+    fn test_safe_user() {
+        assert_eq!(safe_user("nora@example.com"), "nora_example_com");
+        assert_eq!(safe_user("user+tag@example.com"), "user_tag_example_com");
+        assert_eq!(safe_user("../../etc/passwd"), "______etc_passwd");
+        assert_eq!(safe_user(""), "");
     }
 
     // MemoryStorageEngine tests

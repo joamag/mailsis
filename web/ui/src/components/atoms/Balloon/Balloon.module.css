@@ -1,0 +1,341 @@
+.balloon {
+    display: block;
+    overflow: visible;
+}
+
+/* Each part turns around a point of the drawing. */
+.balloon * {
+    transform-box: view-box;
+}
+
+.envelope {
+    transform-origin: 220px 330px;
+    transition: transform 0.5s var(--ease);
+}
+
+.basket {
+    transform-origin: 220px 436px;
+}
+
+.letter,
+.smile,
+.gasp,
+.grin {
+    transform-box: fill-box;
+    transform-origin: center;
+}
+
+.flame {
+    transform-origin: 220px 368px;
+    animation: flicker 0.5s ease-in-out infinite alternate;
+}
+
+.look {
+    transition: transform var(--quick) ease-out;
+}
+
+.blink {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: blink 4.6s 2s infinite;
+}
+
+.smile,
+.gasp,
+.grin {
+    transition: opacity 0.15s;
+}
+
+.gasp,
+.grin {
+    opacity: 0;
+}
+
+.lid {
+    transform: scaleY(0);
+    transition: transform 0.16s var(--ease);
+}
+
+.shut {
+    opacity: 0;
+    transition: opacity 0.12s;
+}
+
+.cloud {
+    opacity: 0;
+    transform: translateX(-320px);
+    transition:
+        transform 0.5s var(--ease),
+        opacity 0.3s;
+}
+
+.sleep {
+    opacity: 0;
+}
+
+.sleep path {
+    transform-box: fill-box;
+    transform-origin: center;
+}
+
+/* Shy, a cloud drifts over its eyes, and peeking, it moves aside a little. */
+.shy .cloud {
+    opacity: 1;
+    transform: none;
+}
+
+.peek .cloud {
+    opacity: 1;
+    transform: translateX(-112px);
+}
+
+/* Sad, its mouth opens, its burner goes out and it sags, then puffs back up. */
+.sad {
+    animation: sink 1.5s ease-in-out;
+}
+
+.sad .envelope {
+    animation: sag 1.5s ease-in-out;
+}
+
+.sad .flame {
+    animation: out 1.5s ease-in-out;
+}
+
+.sad .smile {
+    opacity: 0;
+}
+
+.sad .gasp {
+    opacity: 1;
+}
+
+/* Glad, it squashes, bounces and grins. */
+.glad {
+    animation: hop 0.62s ease-in-out;
+}
+
+.glad .envelope {
+    animation: squash 0.62s ease-in-out;
+}
+
+.glad .smile {
+    opacity: 0;
+}
+
+.glad .grin {
+    opacity: 1;
+}
+
+/* Asleep, its eyes shut, its burner turns down and it dozes. */
+.asleep {
+    transform-origin: 50% 40%;
+    animation: doze 4s ease-in-out infinite;
+}
+
+.asleep .lid {
+    transform: scaleY(1);
+}
+
+.asleep .shut {
+    opacity: 1;
+}
+
+.asleep .flame {
+    animation: none;
+    transform: scale(0.4);
+}
+
+.asleep .letter {
+    display: none;
+}
+
+.asleep .sleep {
+    opacity: 1;
+}
+
+.asleep .sleep path {
+    opacity: 0;
+    animation: snore 3.2s ease-in-out infinite;
+}
+
+.asleep .sleep path:nth-child(2) {
+    animation-delay: 0.6s;
+}
+
+.asleep .sleep path:nth-child(3) {
+    animation-delay: 1.2s;
+}
+
+/* Its burner roars as it floats up. */
+.roaring .flame {
+    animation: roar 1.6s ease-out;
+}
+
+/* Taking a letter, the basket dips as the letter pops in. */
+.carrying .basket {
+    animation: gulp 0.38s 0.5s ease-out;
+}
+
+.carrying .letter {
+    animation: catch 0.26s 0.38s cubic-bezier(0.3, 1.4, 0.5, 1) backwards;
+}
+
+/* As the mark of the logo, it is the balloon alone. */
+.mark .letter,
+.mark .fine,
+.mark .sleep,
+.mark .cloud,
+.mark .flame,
+.mark .lid,
+.mark .shut {
+    display: none;
+}
+
+@keyframes flicker {
+    from {
+        transform: scale(0.92, 0.95);
+    }
+    to {
+        transform: scale(1.06, 1.1);
+    }
+}
+
+@keyframes blink {
+    0%,
+    94%,
+    100% {
+        transform: none;
+    }
+    97% {
+        transform: scaleY(0.08);
+    }
+}
+
+@keyframes roar {
+    0%,
+    60% {
+        transform: scale(1.7, 2.1);
+    }
+    100% {
+        transform: none;
+    }
+}
+
+@keyframes sink {
+    30%,
+    55% {
+        transform: translateY(5%);
+    }
+}
+
+@keyframes sag {
+    0% {
+        transform: none;
+    }
+    30%,
+    55% {
+        transform: scale(1.07, 0.84);
+    }
+    75% {
+        transform: scale(0.97, 1.06);
+    }
+    100% {
+        transform: none;
+    }
+}
+
+@keyframes out {
+    0% {
+        transform: none;
+    }
+    15%,
+    60% {
+        transform: scale(0.1);
+    }
+    75% {
+        transform: scale(1.8, 2.2);
+    }
+    100% {
+        transform: none;
+    }
+}
+
+@keyframes hop {
+    0% {
+        transform: none;
+    }
+    20% {
+        transform: translateY(2%);
+    }
+    50% {
+        transform: translateY(-9%);
+    }
+    80% {
+        transform: translateY(1%);
+    }
+    100% {
+        transform: none;
+    }
+}
+
+@keyframes squash {
+    0% {
+        transform: none;
+    }
+    20% {
+        transform: scale(1.08, 0.9);
+    }
+    50% {
+        transform: scale(0.94, 1.08);
+    }
+    80% {
+        transform: scale(1.05, 0.95);
+    }
+    100% {
+        transform: none;
+    }
+}
+
+@keyframes doze {
+    50% {
+        transform: translateY(3%);
+    }
+}
+
+@keyframes snore {
+    0% {
+        opacity: 0;
+        transform: translate(-10px, 14px) scale(0.6);
+    }
+    30%,
+    70% {
+        opacity: 1;
+    }
+    100% {
+        opacity: 0;
+        transform: translate(10px, -14px) scale(1.1);
+    }
+}
+
+@keyframes gulp {
+    35% {
+        transform: scaleY(0.88);
+    }
+}
+
+@keyframes catch {
+    from {
+        opacity: 0;
+        transform: translateY(-40px) scale(0.5);
+    }
+}
+
+/* With reduced motion, the balloon stays still. */
+@media (prefers-reduced-motion: reduce) {
+    .balloon,
+    .balloon * {
+        animation: none !important;
+        transition: none !important;
+    }
+}

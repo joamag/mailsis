@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 788" width="1120" height="788" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" role="img" aria-label="How an email written in the web interface is held for Undo, released, and delivered">
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#FF6C2E"/></marker></defs>
+  <rect width="1120" height="788" rx="12" fill="#2C1510"/>
+  <path d="M110.857 100V764" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="45" y="36" width="131.71" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="110.86" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Browser</text>
+  <text x="110.86" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">the interface</text>
+  <path d="M260.571 100V764" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="194.71" y="36" width="131.71" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="260.57" y="74" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">actions/send</text>
+  <path d="M410.286 100V764" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="344.43" y="36" width="131.71" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="410.29" y="74" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace">services/send</text>
+  <path d="M560 100V764" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="494.14" y="36" width="131.71" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="560" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Outbox</text>
+  <text x="560" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">worker</text>
+  <path d="M709.714 100V764" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="643.86" y="36" width="131.71" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="709.71" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Routing</text>
+  <text x="709.71" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">mailsis-utils</text>
+  <path d="M859.429 100V764" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="793.57" y="36" width="131.71" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="859.43" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Delivery</text>
+  <text x="859.43" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">worker</text>
+  <path d="M1009.14 100V764" fill="none" stroke="#7A4430" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <rect x="943.29" y="36" width="131.71" height="64" rx="10" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <text x="1009.14" y="64" fill="#FFEFE4" font-size="16" font-weight="700" text-anchor="middle">Other servers</text>
+  <text x="1009.14" y="86" fill="#D2AC9A" font-size="14" text-anchor="middle">MX of the domain</text>
+  <path d="M121.857 134H256.571" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="128.96" y="105" width="113.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="185.71" y="118" fill="#FFEFE4" font-size="14.5" text-anchor="middle">POST /api/send</text>
+  <circle cx="110.86" cy="134" r="11" fill="#FF6C2E"/>
+  <text x="110.86" y="138.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">1</text>
+  <path d="M271.571 180H406.286" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="256.93" y="151" width="157" height="16" rx="4" fill="#2C1510"/>
+  <text x="335.43" y="164" fill="#FFEFE4" font-size="14.5" text-anchor="middle">hold(account, email)</text>
+  <circle cx="260.57" cy="180" r="11" fill="#FF6C2E"/>
+  <text x="260.57" y="184.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">2</text>
+  <rect x="240.79" y="210" width="355" height="32" rx="8" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <circle cx="240.79" cy="226" r="11" fill="#FF6C2E"/>
+  <text x="240.79" y="230.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">3</text>
+  <text x="418.29" y="231" fill="#D2AC9A" font-size="14.5" text-anchor="middle">builds it, keeps it in .outbox, held for 6 s</text>
+  <path d="M399.286 272H114.857" fill="none" stroke="#FF6C2E" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="203.82" y="243" width="113.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="260.57" y="256" fill="#D2AC9A" font-size="14.5" text-anchor="middle">id and send_at</text>
+  <circle cx="410.29" cy="272" r="11" fill="#FF6C2E"/>
+  <text x="410.29" y="276.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">4</text>
+  <path d="M121.857 342H256.571" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="92.71" y="313" width="186" height="16" rx="4" fill="#2C1510"/>
+  <text x="185.71" y="326" fill="#FFEFE4" font-size="14.5" text-anchor="middle">POST /api/send/{id}/undo</text>
+  <circle cx="110.86" cy="342" r="11" fill="#FF6C2E"/>
+  <text x="110.86" y="346.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">5</text>
+  <path d="M271.571 388H406.286" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="235.18" y="359" width="200.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="335.43" y="372" fill="#FFEFE4" font-size="14.5" text-anchor="middle">undo: nothing has left yet</text>
+  <circle cx="260.57" cy="388" r="11" fill="#FF6C2E"/>
+  <text x="260.57" y="392.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">6</text>
+  <rect x="423.12" y="418" width="289.75" height="32" rx="8" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <circle cx="423.12" cy="434" r="11" fill="#FF6C2E"/>
+  <text x="423.12" y="438.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">7</text>
+  <text x="568" y="439" fill="#D2AC9A" font-size="14.5" text-anchor="middle">every 500 ms, claims the emails due</text>
+  <rect x="415.88" y="464" width="304.25" height="32" rx="8" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <circle cx="415.88" cy="480" r="11" fill="#FF6C2E"/>
+  <text x="415.88" y="484.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">8</text>
+  <text x="568" y="485" fill="#D2AC9A" font-size="14.5" text-anchor="middle">signs with DKIM, keeps a copy in Sent</text>
+  <path d="M571 526H705.714" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="520.11" y="497" width="229.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="634.86" y="510" fill="#FFEFE4" font-size="14.5" text-anchor="middle">local recipients, as over SMTP</text>
+  <circle cx="560" cy="526" r="11" fill="#FF6C2E"/>
+  <text x="560" y="530.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">9</text>
+  <path d="M571 572H855.429" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="569.59" y="543" width="280.25" height="16" rx="4" fill="#2C1510"/>
+  <text x="709.71" y="556" fill="#FFEFE4" font-size="14.5" text-anchor="middle">a delivery for each outside recipient</text>
+  <circle cx="560" cy="572" r="11" fill="#FF6C2E"/>
+  <text x="560" y="576.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">10</text>
+  <path d="M870.429 618H1005.14" fill="none" stroke="#FF6C2E" stroke-width="2.2" marker-end="url(#arrow)"/>
+  <rect x="819.54" y="589" width="229.5" height="16" rx="4" fill="#2C1510"/>
+  <text x="934.29" y="602" fill="#FFEFE4" font-size="14.5" text-anchor="middle">MX, STARTTLS, MAIL, RCPT, DATA</text>
+  <circle cx="859.43" cy="618" r="11" fill="#FF6C2E"/>
+  <text x="859.43" y="622.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">11</text>
+  <path d="M998.143 664H863.429" fill="none" stroke="#FF6C2E" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrow)"/>
+  <rect x="866.66" y="635" width="135.25" height="16" rx="4" fill="#2C1510"/>
+  <text x="934.29" y="648" fill="#D2AC9A" font-size="14.5" text-anchor="middle">250, or a failure</text>
+  <circle cx="1009.14" cy="664" r="11" fill="#FF6C2E"/>
+  <text x="1009.14" y="668.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">12</text>
+  <rect x="675.43" y="694" width="384" height="32" rx="8" fill="#3B2018" stroke="#7A4430" stroke-width="1.5"/>
+  <circle cx="675.43" cy="710" r="11" fill="#FF6C2E"/>
+  <text x="675.43" y="714.8" fill="#2C1510" font-size="13" font-weight="700" text-anchor="middle">13</text>
+  <text x="867.43" y="715" fill="#D2AC9A" font-size="14.5" text-anchor="middle">delivered, retried later, or failed after 3 days</text>
+  <rect x="44" y="291" width="1032" height="124" rx="10" fill="none" stroke="#FF6C2E" stroke-width="1.2" stroke-dasharray="6 6"/>
+  <rect x="44" y="291" width="162.32" height="24" rx="8" fill="#FF6C2E"/>
+  <text x="125.16" y="308" fill="#2C1510" font-size="14" font-weight="700" text-anchor="middle">Undo, until send_at</text>
+</svg>

@@ -1,0 +1,101 @@
+/* Mailsis design tokens */
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/*
+ * Every colour comes in a light and a dark value. The page follows the
+ * theme of the system until one is chosen, which sets a class on the root.
+ */
+:root {
+    color-scheme: light dark;
+
+    --bg: light-dark(#fffcfa, #150a06);
+    /* Details, and cards inside the page. */
+    --panel: light-dark(#f9f1eb, #1f110b);
+    /* Rows and buttons under the pointer, and fields. */
+    --hover: light-dark(#f6ece5, #26150e);
+    /* The chosen row, folder or type. */
+    --selected: light-dark(#ffe1d0, #4a2415);
+    --line: light-dark(#efe2d9, #38211a);
+    /* The thumb of a switch, a step above the track it slides on. */
+    --thumb: light-dark(#ffffff, #5a2f1e);
+
+    --text: light-dark(#2a1712, #f7eae2);
+    /* Previews, times and labels. */
+    --text-quiet: light-dark(#6c5850, #bba396);
+    /* A little darker than the orange of the logo, so that white text on it can be read. */
+    --accent: light-dark(#c9410f, #ff7b45);
+    --on-accent: light-dark(#ffffff, #260f07);
+    /* Text buttons. */
+    --link: light-dark(#b23a0b, #ff9468);
+    /* Passed checks. */
+    --good: light-dark(#2f6b45, #8fd3a6);
+    /* Failed checks, errors and what was not delivered. */
+    --bad: light-dark(#a32020, #ff9a8f);
+    --bad-bg: light-dark(#fbe3df, #4a1e18);
+    /* What is waiting for another try. */
+    --wait: light-dark(#7a4b00, #f3c777);
+    --wait-bg: light-dark(#fff0cf, #43300f);
+
+    /* The same in both themes: the header of the compose window, and the sign-in half. */
+    --brown: #2c1510;
+    --cream: #ffefe4;
+    /* Toasts are brown on light and cream on dark. */
+    --toast: light-dark(#2c1510, #ffefe4);
+    --on-toast: light-dark(#ffefe4, #2c1510);
+    --toast-link: light-dark(#ff9468, #b23a0b);
+    /* The shadow of what floats over the page, and what dims it. */
+    --shade: light-dark(#2c151038, #000000a0);
+    --dim: #15080480;
+
+    /* The types of email. */
+    --type-people: #c9410f;
+    --type-receipts: #c98a2b;
+    --type-alerts: #2f7c74;
+    --type-reading: #8a5a9e;
+
+    /* The balloon: its fabric, its basket and ropes, the gaps between its parts, and its paper. */
+    --balloon: light-dark(#f3c6ae, #fff6ef);
+    --balloon-detail: light-dark(#7a2a0c, #ffc7a5);
+    --balloon-gap: var(--bg);
+    --balloon-mark: var(--accent);
+
+    --font: "Geist Variable", "Helvetica Neue", Arial, sans-serif;
+    --font-mono: "Geist Mono Variable", ui-monospace, Menlo, monospace;
+
+    /* Buttons and fields, cards and windows. */
+    --radius-button: 10px;
+    --radius-field: 12px;
+    --radius-card: 16px;
+    --radius-window: 18px;
+
+    /* Hover, press, and things that leave. */
+    --quick: 120ms;
+    /* Things that appear. */
+    --enter: 200ms;
+    /* Things that change place. */
+    --glide: 260ms;
+    /* The chosen row. */
+    --highlight: 90ms;
+    --ease: cubic-bezier(0.2, 0.9, 0.25, 1);
+    /* The thumb of the view switch. */
+    --spring: cubic-bezier(0.3, 1.35, 0.5, 1);
+}
+
+:root.light {
+    color-scheme: light;
+}
+
+:root.dark {
+    color-scheme: dark;
+}
+
+/* With reduced motion, everything is immediate. */
+@media (prefers-reduced-motion: reduce) {
+    :root {
+        --quick: 0ms;
+        --enter: 0ms;
+        --glide: 0ms;
+        --highlight: 0ms;
+    }
+}

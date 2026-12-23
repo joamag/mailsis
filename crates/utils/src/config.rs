@@ -1,18 +1,29 @@
-//! TOML configuration loading for the SMTP server.
+//! TOML configuration loading for the Mailsis servers.
 //!
-//! The server reads a single `config.toml` file at startup to determine
+//! The servers read a single `config.toml` file at startup to determine
 //! bind address, TLS certificates, credential sources, handler backends,
-//! and per-domain routing rules. [`load_config`] parses the file into
-//! a strongly-typed [`Config`] hierarchy.
+//! per-domain routing rules, and where the mailbox and its database live.
+//! [`load_config`] parses the file into a strongly-typed [`Config`] hierarchy.
 
 use std::{collections::HashMap, fs, path::Path};
 
 use serde::Deserialize;
 
-/// Top-level configuration for the Mailsis SMTP server.
+use crate::MessageKind;
+
+/// Top-level configuration for the Mailsis servers.
 #[derive(Debug, Deserialize)]
 pub struct Config {
     pub smtp: SmtpConfig,
+
+    #[serde(default)]
+    pub mailbox: MailboxConfig,
+
+    #[serde(default)]
+    pub web: WebConfig,
+
+    #[serde(default)]
+    pub delivery: DeliveryConfig,
 }
 
 /// SMTP server configuration.
@@ -181,6 +192,135 @@ pub enum TransformerConfig {
     },
 }
 
+/// Mailbox configuration, shared by the IMAP and web servers.
+#[derive(Debug, Deserialize)]
+pub struct MailboxConfig {
+    /// Folder where the emails are stored, one folder per user.
+    #[serde(default = "default_mailbox_path")]
+    pub path: String,
+
+    /// URL of the database that holds folders, flags and the index.
+    #[serde(default = "default_database_url")]
+    pub database: String,
+
+    /// Rules that set the type of the emails from an address or domain,
+    /// taking precedence over the type guessed from their headers.
+    #[serde(default)]
+    pub types: Vec<TypeRuleConfig>,
+}
+
+impl Default for MailboxConfig {
+    fn default() -> Self {
+        Self {
+            path: default_mailbox_path(),
+            database: default_database_url(),
+            types: Vec::new(),
+        }
+    }
+}
+
+/// Web server configuration.
+#[derive(Debug, Deserialize)]
+pub struct WebConfig {
+    #[serde(default = "default_host")]
+    pub host: String,
+
+    #[serde(default = "default_web_port")]
+    pub port: u16,
+
+    /// Folder with the built interface, served as static files.
+    #[serde(default = "default_web_ui")]
+    pub ui: String,
+
+    /// Certificate and key to serve HTTPS, plain HTTP when absent.
+    #[serde(default)]
+    pub tls: Option<TlsConfig>,
+
+    /// Addresses of the proxies in front of the server, whose
+    /// `X-Forwarded-For` and `X-Forwarded-Proto` headers are trusted.
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            host: default_host(),
+            port: default_web_port(),
+            ui: default_web_ui(),
+            tls: None,
+            trusted_proxies: Vec::new(),
+        }
+    }
+}
+
+/// Configuration of the delivery of the emails written in the web interface.
+#[derive(Debug, Deserialize)]
+pub struct DeliveryConfig {
+    /// Domains whose recipients are Mailsis users, delivered through the
+    /// routing. The domains of the users of the credentials file when empty.
+    #[serde(default)]
+    pub local_domains: Vec<String>,
+
+    /// Seconds an email waits before it leaves, so that it can be undone.
+    #[serde(default = "default_hold")]
+    pub hold: u64,
+
+    /// Seconds between the tries of a delivery that failed for a while,
+    /// the last one repeating until the delivery is given up.
+    #[serde(default = "default_retries")]
+    pub retries: Vec<u64>,
+
+    /// Seconds after which a delivery that keeps failing is given up.
+    #[serde(default = "default_give_up")]
+    pub give_up: u64,
+
+    /// The key that signs the emails with DKIM, when there is one.
+    #[serde(default)]
+    pub dkim: Option<DkimConfig>,
+
+    /// Where the emails of a domain go, as `host:port`, in place of the
+    /// mail servers of its MX records, such as a relay or a test server.
+    #[serde(default)]
+    pub hosts: HashMap<String, String>,
+}
+
+impl Default for DeliveryConfig {
+    fn default() -> Self {
+        Self {
+            local_domains: Vec::new(),
+            hold: default_hold(),
+            retries: default_retries(),
+            give_up: default_give_up(),
+            dkim: None,
+            hosts: HashMap::new(),
+        }
+    }
+}
+
+/// The key that signs the emails of a domain with DKIM.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DkimConfig {
+    pub domain: String,
+    pub selector: String,
+    /// Path of the private key, in PEM.
+    pub key: String,
+}
+
+/// A rule that sets the type of the emails sent by an address or domain.
+#[derive(Debug, Clone, Deserialize)]
+pub struct TypeRuleConfig {
+    /// Exact sender address match (e.g. "builds@ci.example.com").
+    pub address: Option<String>,
+
+    /// Sender domain match, supports wildcard prefix (e.g. "*.example.com").
+    pub domain: Option<String>,
+
+    /// The type given to the matching emails.
+    #[serde(rename = "type")]
+    pub kind: MessageKind,
+}
+
 /// Loads configuration from a TOML file.
 pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     let content = fs::read_to_string(path).map_err(ConfigError::Io)?;
@@ -219,6 +359,26 @@ fn default_port() -> u16 {
     2525
 }
 
+fn default_hold() -> u64 {
+    6
+}
+
+fn default_retries() -> Vec<u64> {
+    vec![60, 300, 900, 1800, 3600]
+}
+
+fn default_give_up() -> u64 {
+    3 * 24 * 60 * 60
+}
+
+fn default_web_port() -> u16 {
+    8080
+}
+
+fn default_web_ui() -> String {
+    "web/ui/dist".to_string()
+}
+
 fn default_cert() -> String {
     "certs/server.cert.pem".to_string()
 }
@@ -233,6 +393,10 @@ fn default_credentials_file() -> String {
 
 fn default_mailbox_path() -> String {
     "mailbox".to_string()
+}
+
+fn default_database_url() -> String {
+    "sqlite://mailbox/mailsis.db?mode=rwc".to_string()
 }
 
 fn default_true() -> bool {
@@ -442,6 +606,122 @@ handler = "local"
         assert_eq!(config.smtp.tls.cert, "certs/server.cert.pem");
         assert_eq!(config.smtp.tls.key, "certs/server.key.pem");
         assert_eq!(config.smtp.auth.credentials_file, "passwords/example.txt");
+        assert_eq!(config.mailbox.path, "mailbox");
+        assert_eq!(
+            config.mailbox.database,
+            "sqlite://mailbox/mailsis.db?mode=rwc"
+        );
+        assert!(config.mailbox.types.is_empty());
+        assert_eq!(config.web.host, "127.0.0.1");
+        assert_eq!(config.web.port, 8080);
+        assert_eq!(config.web.ui, "web/ui/dist");
+        assert!(config.web.tls.is_none());
+        assert!(config.delivery.local_domains.is_empty());
+        assert_eq!(config.delivery.hold, 6);
+        assert_eq!(config.delivery.retries, vec![60, 300, 900, 1800, 3600]);
+        assert_eq!(config.delivery.give_up, 259200);
+        assert!(config.delivery.dkim.is_none());
+        assert!(config.delivery.hosts.is_empty());
+    }
+
+    #[test]
+    fn test_parse_delivery_config() {
+        let toml = r#"
+[smtp]
+
+[delivery]
+local_domains = ["example.com"]
+hold = 10
+retries = [30, 120]
+give_up = 3600
+
+[delivery.dkim]
+domain = "example.com"
+selector = "mail"
+key = "certs/dkim.key.pem"
+
+[delivery.hosts]
+"northpier.example" = "127.0.0.1:2526"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.delivery.local_domains, vec!["example.com"]);
+        assert_eq!(config.delivery.hold, 10);
+        assert_eq!(config.delivery.retries, vec![30, 120]);
+        assert_eq!(config.delivery.give_up, 3600);
+        let dkim = config.delivery.dkim.unwrap();
+        assert_eq!(dkim.domain, "example.com");
+        assert_eq!(dkim.selector, "mail");
+        assert_eq!(dkim.key, "certs/dkim.key.pem");
+        assert_eq!(config.delivery.hosts["northpier.example"], "127.0.0.1:2526");
+    }
+
+    #[test]
+    fn test_parse_mailbox_config() {
+        let toml = r#"
+[smtp]
+
+[mailbox]
+path = "my_mailbox"
+database = "postgres://mailsis@db/mailsis"
+
+[[mailbox.types]]
+address = "builds@ci.example.com"
+type = "alerts"
+
+[[mailbox.types]]
+domain = "*.shop.example.com"
+type = "receipts"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.mailbox.path, "my_mailbox");
+        assert_eq!(config.mailbox.database, "postgres://mailsis@db/mailsis");
+        assert_eq!(config.mailbox.types.len(), 2);
+        assert_eq!(
+            config.mailbox.types[0].address.as_deref(),
+            Some("builds@ci.example.com")
+        );
+        assert_eq!(config.mailbox.types[0].kind, MessageKind::Alerts);
+        assert_eq!(
+            config.mailbox.types[1].domain.as_deref(),
+            Some("*.shop.example.com")
+        );
+        assert_eq!(config.mailbox.types[1].kind, MessageKind::Receipts);
+    }
+
+    #[test]
+    fn test_parse_web_config() {
+        let toml = r#"
+[smtp]
+
+[web]
+host = "0.0.0.0"
+port = 8443
+ui = "/srv/mailsis/ui"
+trusted_proxies = ["127.0.0.1", "::1"]
+
+[web.tls]
+cert = "my/cert.pem"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.web.host, "0.0.0.0");
+        assert_eq!(config.web.port, 8443);
+        assert_eq!(config.web.ui, "/srv/mailsis/ui");
+        assert_eq!(config.web.trusted_proxies, vec!["127.0.0.1", "::1"]);
+        let tls = config.web.tls.unwrap();
+        assert_eq!(tls.cert, "my/cert.pem");
+        assert_eq!(tls.key, "certs/server.key.pem");
+    }
+
+    #[test]
+    fn test_parse_mailbox_config_invalid_type() {
+        let toml = r#"
+[smtp]
+
+[[mailbox.types]]
+domain = "example.com"
+type = "spam"
+"#;
+        assert!(toml::from_str::<Config>(toml).is_err());
     }
 
     #[test]
@@ -469,6 +749,21 @@ handler = "local"
         let config = load_config(&config_path).unwrap();
         assert_eq!(config.smtp.host, "0.0.0.0");
         assert_eq!(config.smtp.port, 25);
+    }
+
+    #[test]
+    fn test_load_example_config() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config.example.toml");
+        let config = load_config(&path).unwrap();
+        assert_eq!(config.web.port, 8080);
+        assert_eq!(config.web.ui, "web/ui/dist");
+        assert!(config.web.tls.is_none());
+        assert!(config.web.trusted_proxies.is_empty());
+        assert!(config.delivery.local_domains.is_empty());
+        assert_eq!(config.delivery.hold, 6);
+        assert_eq!(config.delivery.retries, vec![60, 300, 900, 1800, 3600]);
+        assert_eq!(config.delivery.give_up, 259200);
+        assert!(config.delivery.dkim.is_none());
     }
 
     #[test]

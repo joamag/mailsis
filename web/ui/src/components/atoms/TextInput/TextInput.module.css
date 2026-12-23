@@ -1,0 +1,49 @@
+.field {
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 16px;
+}
+
+.label {
+    margin-bottom: 6px;
+    font-weight: 600;
+}
+
+.box {
+    position: relative;
+    display: block;
+}
+
+.input {
+    width: 100%;
+    height: 50px;
+    padding: 0 15px;
+    border: 1.5px solid var(--line);
+    border-radius: var(--radius-field);
+    background: var(--panel);
+    font-size: 16px;
+    transition:
+        border-color var(--quick) var(--ease),
+        background var(--quick) var(--ease);
+}
+
+.input:focus {
+    outline: none;
+    border-color: var(--accent);
+    background: var(--bg);
+}
+
+.input[aria-invalid] {
+    border-color: var(--bad);
+}
+
+/* Room for what sits at the end of the field. */
+.room {
+    padding-right: 76px;
+}
+
+.end {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+}

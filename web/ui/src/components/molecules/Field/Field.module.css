@@ -1,0 +1,59 @@
+.field {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 12px;
+    min-height: 46px;
+    padding: 0 18px;
+    border-bottom: 1px solid var(--line);
+}
+
+.field label {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+}
+
+.field span {
+    flex: none;
+    width: 58px;
+    color: var(--text-quiet);
+}
+
+.field input {
+    flex: 1;
+    min-width: 0;
+    height: 46px;
+    border: 0;
+    background: none;
+    font-size: 16px;
+}
+
+.field input:focus {
+    outline: none;
+}
+
+/* A field whose address was refused shakes, and turns red. */
+.invalid {
+    border-color: var(--bad);
+    animation: shake 0.3s;
+}
+
+.invalid span,
+.invalid input::placeholder {
+    color: var(--bad);
+}
+
+@keyframes shake {
+    25% {
+        transform: translateX(-7px);
+    }
+    60% {
+        transform: translateX(6px);
+    }
+    85% {
+        transform: translateX(-3px);
+    }
+}

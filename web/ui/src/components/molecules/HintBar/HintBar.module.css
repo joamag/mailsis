@@ -1,0 +1,25 @@
+.hints {
+    display: flex;
+    flex: none;
+    justify-content: center;
+    gap: 18px;
+    padding: 9px 20px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    color: var(--text-quiet);
+    font-size: 14px;
+}
+
+.hints span {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+}
+
+/* On phones there are no keys to tell. */
+@media (max-width: 820px) {
+    .hints {
+        display: none;
+    }
+}

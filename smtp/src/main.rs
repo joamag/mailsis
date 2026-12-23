@@ -4,11 +4,10 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use chrono::Utc;
 use mailsis_utils::{
-    determine_match_type, extract_pattern, get_crate_root, load_config, load_tls_server_config,
-    AuthEngine, FileStorageHandler, HandlerConfig, IncomingMessage, MemoryAuthEngine,
-    MessageHandler, MessageIdTransformer, MessageRouter, MessageTransformer, RejectHandler,
-    RoutingRule, TransformerConfig,
+    build_router, get_crate_root, load_config, load_tls_server_config, AuthEngine, IncomingMessage,
+    MemoryAuthEngine, MessageRouter,
 };
 use tokio::{
     io::{
@@ -37,6 +36,8 @@ struct SMTPSession<A: AuthEngine> {
     router: Arc<MessageRouter>,
     client_ip: Option<IpAddr>,
     helo_domain: Option<String>,
+    hostname: String,
+    port: Option<u16>,
 }
 
 impl<A: AuthEngine + Default> SMTPSession<A> {
@@ -57,6 +58,8 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             router,
             client_ip,
             helo_domain: None,
+            hostname: "localhost".to_string(),
+            port: None,
         }
     }
 
@@ -352,11 +355,48 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             raw: data,
             client_ip: self.client_ip,
             helo_domain: self.helo_domain.clone(),
+            received: Some(self.received_header()),
         })
         .await?;
         self.write_response(writer, 250, "Message accepted").await;
 
         Ok(())
+    }
+
+    /// Returns the value of the `Received` trace header for a message of
+    /// this session, naming the protocol as in RFC 3848, so that `ESMTPS`
+    /// tells that the session was encrypted with STARTTLS.
+    ///
+    /// The name the client gave in its greeting is kept to printable
+    /// characters, as it is copied into the header.
+    fn received_header(&self) -> String {
+        let protocol = match (self.starttls, self.authenticated) {
+            (true, true) => "ESMTPSA",
+            (true, false) => "ESMTPS",
+            (false, true) => "ESMTPA",
+            (false, false) => "ESMTP",
+        };
+        let helo: String = self
+            .helo_domain
+            .as_deref()
+            .unwrap_or("unknown")
+            .chars()
+            .filter(|char| char.is_ascii_graphic() && !matches!(char, '(' | ')' | ';'))
+            .take(255)
+            .collect();
+        let client_ip = self
+            .client_ip
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let port = self
+            .port
+            .map(|port| format!(" port {port}"))
+            .unwrap_or_default();
+        format!(
+            "from {helo} ([{client_ip}]) by {} (Mailsis{port}) with {protocol}; {}",
+            self.hostname,
+            Utc::now().to_rfc2822()
+        )
     }
 
     async fn handle_rset<W: AsyncWrite + Unpin>(
@@ -449,134 +489,6 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             self.write_inner(writer, code, message, separator).await;
         }
     }
-}
-
-/// Builds a message router from the SMTP configuration.
-///
-/// Creates handler instances from the config and wires up routing rules.
-async fn build_router(
-    config: &mailsis_utils::SmtpConfig,
-    crate_root: &std::path::Path,
-) -> Result<MessageRouter, Box<dyn Error>> {
-    let mut handlers: std::collections::HashMap<String, Arc<dyn MessageHandler>> =
-        std::collections::HashMap::new();
-
-    // Build handler instances from config
-    for (name, handler_config) in &config.handlers {
-        let handler: Arc<dyn MessageHandler> = match handler_config {
-            HandlerConfig::FileStorage { path, metadata } => {
-                let base_path = crate_root.join(path);
-                Arc::new(FileStorageHandler::new(base_path, *metadata)) as Arc<dyn MessageHandler>
-            }
-            #[cfg(feature = "redis")]
-            HandlerConfig::Redis { url, queue } => {
-                Arc::new(mailsis_utils::RedisQueueHandler::new(url, queue.clone())?)
-                    as Arc<dyn MessageHandler>
-            }
-            #[cfg(not(feature = "redis"))]
-            HandlerConfig::Redis { .. } => {
-                return Err(
-                    format!("Handler '{name}' requires the 'redis' feature to be enabled").into(),
-                );
-            }
-            HandlerConfig::Reject { code, message } => {
-                Arc::new(RejectHandler::new(*code, message.clone())) as Arc<dyn MessageHandler>
-            }
-        };
-        info!(name = %name, "Registered handler");
-        handlers.insert(name.clone(), handler);
-    }
-
-    // Resolve default handler
-    let default_handler = handlers
-        .get(&config.routing.default)
-        .cloned()
-        .ok_or_else(|| {
-            format!(
-                "Default handler '{}' not found in handlers config",
-                config.routing.default
-            )
-        })?;
-
-    // Build default transformers from config
-    let default_transformers =
-        build_transformers(&config.routing.transformers, &config.hostname).await;
-
-    // Build routing rules
-    let mut rules = Vec::new();
-    for rule_config in &config.routing.rules {
-        let handler = handlers.get(&rule_config.handler).cloned().ok_or_else(|| {
-            format!(
-                "Handler '{}' referenced in routing rule not found",
-                rule_config.handler
-            )
-        })?;
-
-        let match_type = determine_match_type(&rule_config.address, &rule_config.domain);
-        let pattern = extract_pattern(&rule_config.address, &rule_config.domain);
-        let transformers = rule_config
-            .transformers
-            .as_ref()
-            .map(|t| build_transformers(t, &config.hostname));
-        let transformers = match transformers {
-            Some(fut) => fut.await,
-            None => Vec::new(),
-        };
-
-        rules.push(RoutingRule {
-            match_type,
-            pattern,
-            handler,
-            transformers,
-            auth_required: rule_config.auth_required,
-        });
-    }
-
-    info!(
-        rules = rules.len(),
-        default = %config.routing.default,
-        "Router configured"
-    );
-    Ok(MessageRouter::new(
-        rules,
-        default_handler,
-        default_transformers,
-    ))
-}
-
-/// Builds transformer instances from their configuration.
-///
-/// The `hostname` parameter is used as the default `authserv_id` for the
-/// `email_auth` transformer when none is explicitly configured.
-async fn build_transformers(
-    configs: &[TransformerConfig],
-    hostname: &str,
-) -> Vec<Box<dyn MessageTransformer>> {
-    let mut transformers: Vec<Box<dyn MessageTransformer>> = Vec::with_capacity(configs.len());
-    for config in configs {
-        let transformer: Box<dyn MessageTransformer> = match config {
-            TransformerConfig::MessageId { domain } => {
-                Box::new(MessageIdTransformer::new(domain.clone()))
-            }
-            #[cfg(feature = "email-auth")]
-            TransformerConfig::EmailAuth { authserv_id } => {
-                let id = if authserv_id.is_empty() {
-                    hostname.to_string()
-                } else {
-                    authserv_id.clone()
-                };
-                Box::new(mailsis_utils::EmailAuthTransformer::new(id).await)
-            }
-            #[cfg(not(feature = "email-auth"))]
-            TransformerConfig::EmailAuth { .. } => {
-                let _ = hostname;
-                warn!("email_auth transformer requires the 'email-auth' feature to be enabled, skipping");
-                continue;
-            }
-        };
-        transformers.push(transformer);
-    }
-    transformers
 }
 
 /// Main function for the Mailsis SMTP server.
@@ -697,10 +609,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let tx = tx.clone();
         let auth_engine = auth_engine.clone();
         let router = router.clone();
+        let hostname = smtp.hostname.clone();
         tokio::spawn(async move {
             info!(peer = %addr, "Connection accepted");
-            match handle_smtp_session(stream, tls_acceptor, tx, auth_engine, auth_required, router)
-                .await
+            match handle_smtp_session(
+                stream,
+                tls_acceptor,
+                tx,
+                auth_engine,
+                auth_required,
+                router,
+                hostname,
+            )
+            .await
             {
                 Ok(()) => info!(peer = %addr, "Connection closed"),
                 Err(error) => {
@@ -718,6 +639,7 @@ async fn handle_smtp_session<A: AuthEngine + 'static>(
     auth_engine: Arc<A>,
     auth_required: bool,
     router: Arc<MessageRouter>,
+    hostname: String,
 ) -> Result<(), Box<dyn Error>> {
     // Optimize TCP settings, removing the delay and setting the TTL to 64
     stream.set_nodelay(true).expect("Failed to set TCP_NODELAY");
@@ -727,6 +649,8 @@ async fn handle_smtp_session<A: AuthEngine + 'static>(
     // and handle the loop starting the SMTP session
     let client_ip = stream.peer_addr().ok().map(|addr| addr.ip());
     let mut session = SMTPSession::new(auth_engine, auth_required, router, client_ip);
+    session.hostname = hostname;
+    session.port = stream.local_addr().ok().map(|addr| addr.port());
     let (reader, writer) = split(stream);
     handle_stream(reader, writer, tls_acceptor, tx, &mut session).await?;
     Ok(())
@@ -835,6 +759,7 @@ fn load_credentials(path: &str) -> std::io::Result<MemoryAuthEngine> {
 mod tests {
     use std::collections::HashMap;
 
+    use mailsis_utils::RejectHandler;
     use tokio::io::duplex;
 
     use super::*;
@@ -1193,6 +1118,40 @@ mod tests {
         assert!(incoming.rcpts.contains("rcpt@example.com"));
         assert_eq!(incoming.from, "sender@example.com");
         assert!(incoming.raw.contains("Body text"));
+        assert!(incoming
+            .received
+            .unwrap()
+            .starts_with("from unknown ([unknown]) by localhost (Mailsis) with ESMTP;"));
+    }
+
+    #[test]
+    fn test_received_header() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let mut session = SMTPSession::new(
+            auth_engine,
+            false,
+            test_router(),
+            Some("10.0.0.7".parse().unwrap()),
+        );
+        session.hostname = "mx.example.com".to_string();
+        session.port = Some(2525);
+        session.helo_domain = Some("client.example.org".to_string());
+        assert!(session.received_header().starts_with(
+            "from client.example.org ([10.0.0.7]) by mx.example.com (Mailsis port 2525) with ESMTP;"
+        ));
+
+        session.starttls = true;
+        assert!(session.received_header().contains(" with ESMTPS; "));
+        session.authenticated = true;
+        assert!(session.received_header().contains(" with ESMTPSA; "));
+        session.starttls = false;
+        assert!(session.received_header().contains(" with ESMTPA; "));
+
+        // A greeting that tries to break out of the header is cleaned
+        session.helo_domain = Some("evil\r\nBcc: x@y (z); w".to_string());
+        assert!(session
+            .received_header()
+            .starts_with("from evilBcc:x@yzw ([10.0.0.7])"));
     }
 
     #[tokio::test]
@@ -1351,15 +1310,6 @@ mod tests {
         let mut output = String::new();
         client.read_to_string(&mut output).await.unwrap();
         assert_eq!(output, "250 OK\r\n");
-    }
-
-    #[tokio::test]
-    async fn test_build_transformers_message_id() {
-        let configs = vec![TransformerConfig::MessageId {
-            domain: "example.com".to_string(),
-        }];
-        let transformers = build_transformers(&configs, "localhost").await;
-        assert_eq!(transformers.len(), 1);
     }
 
     #[test]
