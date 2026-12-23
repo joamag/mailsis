@@ -113,8 +113,55 @@ Configuration is loaded from `config.toml` by default. See `config.example.toml`
 | Config file | `config.toml` | `MAILSIS_CONFIG` | Path to the configuration file |
 | `smtp.host` | `127.0.0.1` | `HOST` | Address to bind |
 | `smtp.port` | `2525` | `PORT` | Port to listen on |
+| `smtp.hostname` | `localhost` | | Name the server gives in its greeting, and in the headers it adds |
 | `smtp.auth_required` | `false` | | Require credentials before sending, which a single routing rule can also ask for |
+| `smtp.users_only` | `false` | | Refuse the emails for anyone who isn't a user, which a single routing rule can also ask for |
+| `smtp.max_size` | `36700160` | | Largest email accepted, in bytes |
+| `smtp.trusted_proxies` | `[]` | | Addresses of the proxies in front, which tell the address of the client with the PROXY protocol |
+| `smtp.aliases` | | | Users who receive the emails of other addresses, such as `postmaster@example.com` |
 | `smtp.auth.credentials_file` | `passwords/example.txt` | | Users allowed in, one `user:password` per line |
+
+An email is accepted once it is stored, and never in part. Users sign in after `STARTTLS` only, and wait 15 minutes after too many wrong passwords.
+
+### Receiving email for a domain
+
+By default the server accepts email for any address, which suits a machine of one's own. To receive the email of a domain, take in only what is for its users, and check who sent it:
+
+```toml
+[smtp]
+host = "0.0.0.0"
+port = 25
+hostname = "mail.example.com"
+users_only = true
+
+[smtp.tls]
+cert = "certs/mail.example.com.cert.pem"
+key = "certs/mail.example.com.key.pem"
+
+[smtp.aliases]
+"postmaster" = "ana@example.com"
+"postmaster@example.com" = "ana@example.com"
+"abuse@example.com" = "ana@example.com"
+
+[[smtp.routing.transformers]]
+type = "email_auth"
+reject = true
+```
+
+The users of the credentials file are the addresses of the domain, such as `ana@example.com`. The `email_auth` transformer requires the `email-auth` cargo feature, which the Docker images have. It adds the result of SPF, DKIM and DMARC to each email and, with `reject`, refuses the ones that fail DMARC when the domain of their sender asks for that. Behind a proxy, set `trusted_proxies` and have the proxy send version 1 of the PROXY protocol, or every email seems to come from the proxy and SPF fails.
+
+Other servers find yours, and trust what it sends, through the DNS records of the domain:
+
+| Record | Name | Value |
+| --- | --- | --- |
+| `MX` | `example.com` | `10 mail.example.com.` |
+| `A` and `AAAA` | `mail.example.com` | The addresses of the server |
+| `PTR` | The addresses of the server | `mail.example.com.` |
+| `TXT` | `example.com` | `v=spf1 mx -all` |
+| `TXT` | `mailsis._domainkey.example.com` | `v=DKIM1; k=rsa; p=` and the public key of `[delivery.dkim]` |
+| `TXT` | `_dmarc.example.com` | `v=DMARC1; p=none; rua=mailto:postmaster@example.com`, and `p=reject` once its reports show nothing wrong |
+
+Emails to other domains are sent from the web interface, as described in [Web Interface](#web-interface). With `users_only` the SMTP server refuses them, even from a user who signed in.
 
 ### Redis Routing
 

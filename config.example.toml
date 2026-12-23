@@ -8,8 +8,11 @@
 [smtp]
 host = "127.0.0.1"             # Address to bind
 port = 2525                    # Port to listen on
-hostname = "localhost"         # Server hostname (used in Authentication-Results, etc.)
+hostname = "localhost"         # Server hostname (used in the greeting, Authentication-Results, etc.)
 auth_required = false          # Require AUTH before MAIL FROM (global default)
+users_only = false             # Refuse recipients who aren't in the credentials file (global default)
+max_size = 36700160            # Largest email accepted, in bytes (35 MB)
+trusted_proxies = []           # Proxies that send the client address with the PROXY protocol
 
 # -- TLS ------------------------------------------------------------
 
@@ -21,6 +24,16 @@ key = "certs/server.key.pem"
 
 [smtp.auth]
 credentials_file = "passwords/example.txt"   # One "user:password" per line
+
+# -- Aliases --------------------------------------------------------
+#
+# Addresses whose emails go to a user. A server that takes email from
+# the internet has to receive the ones for "postmaster".
+
+# [smtp.aliases]
+# "postmaster" = "ana@example.com"
+# "postmaster@example.com" = "ana@example.com"
+# "abuse@example.com" = "ana@example.com"
 
 # -- Handlers -------------------------------------------------------
 #
@@ -63,6 +76,7 @@ metadata = true                # Store metadata in SQLite
 #
 # Each rule may also set:
 #   auth_required   Override the global auth setting for this recipient
+#   users_only      Override the global users setting for this recipient
 #   transformers    Override the default transformer list for this rule
 
 [smtp.routing]
@@ -86,6 +100,7 @@ default = "local"
 # [[smtp.routing.transformers]]
 # type = "email_auth"
 # authserv_id = "mail.example.com"    # Defaults to smtp.hostname if omitted
+# reject = true                       # Refuse emails that fail DMARC when the sender asks for it
 
 # -- Routing Rules --------------------------------------------------
 

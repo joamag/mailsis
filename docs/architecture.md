@@ -22,7 +22,7 @@ The web server also writes email. Recipients of the local domains are handed to 
 
 <img src="../res/flow-receive.svg" alt="How an email received over SMTP reaches the web interface at once, and a mail client over IMAP" width="820" />
 
-The SMTP server takes the email in and hands each recipient to the routing, which stores it in the mailbox folder (1 to 4). The web server watches that folder, and when the folder of a user with the interface open changes, it waits 150 ms to gather what comes together and syncs their index (5 to 8). It then tells the browser with a server-sent event, and the browser reads the new page of conversations, with the new rows marked (9 to 12). A slower sync of every open mailbox, once a minute, covers the changes that the watcher may miss, as on some network file systems.
+The SMTP server takes the email in and hands each recipient to the routing, which stores it in the mailbox folder, and only then tells the sender that it was accepted (1 to 4). The web server watches that folder, and when the folder of a user with the interface open changes, it waits 150 ms to gather what comes together and syncs their index (5 to 8). It then tells the browser with a server-sent event, and the browser reads the new page of conversations, with the new rows marked (9 to 12). A slower sync of every open mailbox, once a minute, covers the changes that the watcher may miss, as on some network file systems.
 
 A mail client reads the same index over IMAP, which the IMAP server syncs when a folder is selected and on NOOP (13).
 

@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y \
 WORKDIR /app
 COPY . .
 
-RUN cargo build --all-targets --release
+RUN cargo build --all-targets --release --features mailsis-smtp/email-auth
 
 FROM debian:bookworm-slim
 

@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Added a web interface to read and write email in the browser - [#21](https://github.com/joamag/mailsis/issues/21)
 * Added delivery of the emails written in it to other mail servers, signed with DKIM - [#21](https://github.com/joamag/mailsis/issues/21)
 * Added folders and read and starred flags, shared by the IMAP server and the web interface - [#21](https://github.com/joamag/mailsis/issues/21)
+* Added the option to accept only the emails for known users, and aliases for addresses such as postmaster - [#25](https://github.com/joamag/mailsis/issues/25)
+* Added the option to refuse the emails that fail DMARC when the domain of their sender asks for it - [#25](https://github.com/joamag/mailsis/issues/25)
+* Added limits to the size of an email, the time of a session and the failed sign-ins of the SMTP server - [#25](https://github.com/joamag/mailsis/issues/25)
+* Added support for the PROXY protocol to the SMTP server, so that it knows who connects through a proxy - [#25](https://github.com/joamag/mailsis/issues/25)
+* Added the SPF, DKIM and DMARC checks to the Docker images - [#25](https://github.com/joamag/mailsis/issues/25)
 * Added a description of the architecture, with diagrams of how the servers fit together and how email travels through them - [#21](https://github.com/joamag/mailsis/issues/21)
 
 ### Changed
@@ -22,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Made the IMAP server need the database of the mailbox to start, and pick up new email on SELECT and NOOP - [#21](https://github.com/joamag/mailsis/issues/21)
 * Made the IMAP server mark an email read once its body is fetched - [#21](https://github.com/joamag/mailsis/issues/21)
 * Made the SMTP server record how each email was received and where it was routed - [#21](https://github.com/joamag/mailsis/issues/21)
+* Made the SMTP server accept an email only once it is stored - [#25](https://github.com/joamag/mailsis/issues/25)
+* Made the SMTP server take passwords over an encrypted connection only - [#25](https://github.com/joamag/mailsis/issues/25)
 * Redesigned the README, with a sample session and a diagram of how emails are routed
 * Titles in the steps of the CI workflows
 
@@ -30,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Fixed the build failing against the latest rustls release
 * Fixed the SMTP server crashing at startup when built with email authentication support
 * Fixed the IMAP session ending when a client fetches past the last email
+* Fixed emails with folded headers, as nearly all of them have, being stored damaged - [#25](https://github.com/joamag/mailsis/issues/25)
+* Fixed emails with text that isn't UTF-8 being stored damaged - [#25](https://github.com/joamag/mailsis/issues/25)
+* Fixed half an email being stored when the connection was lost - [#25](https://github.com/joamag/mailsis/issues/25)
+* Fixed the sender of an email being able to forge the results of its checks - [#25](https://github.com/joamag/mailsis/issues/25)
 
 ## [0.2.4] - 2026-04-24
 

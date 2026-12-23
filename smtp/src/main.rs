@@ -37,6 +37,14 @@ const LINE_LENGTH: u64 = 4096;
 /// Longest part of a message read at once, in bytes.
 const CHUNK_LENGTH: u64 = 64 * 1024;
 
+/// Most lines of a message, over twice as many as an attachment of the
+/// largest size takes, as each can cost far more memory to parse than it
+/// takes in the message.
+const LINES: usize = 1_000_000;
+
+/// Largest header section of a message, in bytes, for the same reason.
+const HEADERS_SIZE: usize = 1024 * 1024;
+
 /// Most recipients of a message, the fewest that RFC 5321 allows.
 const RECIPIENTS: usize = 100;
 
@@ -62,6 +70,7 @@ struct SMTPSession<A: AuthEngine> {
     hostname: String,
     port: Option<u16>,
     max_size: usize,
+    max_lines: usize,
     proxied: bool,
     throttle: Arc<Throttle>,
 }
@@ -87,6 +96,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             hostname: "localhost".to_string(),
             port: None,
             max_size: 35 * 1024 * 1024,
+            max_lines: LINES,
             proxied: false,
             throttle: Arc::new(Throttle::default()),
         }
@@ -391,8 +401,9 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
     /// Only a dot between two `CRLF` ends the message, as taking less for its
     /// end would let one message smuggle others in.
     ///
-    /// Returns nothing for a message larger than the limit, which is read to
-    /// its end but not kept, and an error when the client is gone or takes too
+    /// Returns nothing for a message larger than the limit, or with too many
+    /// lines or headers to be parsed safely, which is read to its end but not
+    /// kept, and an error when the client is gone or takes too
     /// long before the end, as the part received is not the message.
     async fn read_data<R: AsyncRead + AsyncBufRead + Unpin>(
         &self,
@@ -400,6 +411,9 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
     ) -> io::Result<Option<Vec<u8>>> {
         let mut data = Vec::with_capacity(64 * 1024); // Pre-allocate 64KB for typical emails
         let mut size = 0usize;
+        let mut lines = 0usize;
+        let mut headers = true;
+        let mut fits = true;
         let mut chunk = Vec::new();
         let mut line_start = true;
         let mut carriage = false;
@@ -420,7 +434,13 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
                 _ => &chunk[..],
             };
             size = size.saturating_add(content.len());
-            if size <= self.max_size {
+            lines += usize::from(line_start);
+            headers = headers && !(line_start && content == b"\r\n");
+            fits = fits
+                && size <= self.max_size
+                && lines <= self.max_lines
+                && !(headers && size > HEADERS_SIZE);
+            if fits {
                 data.extend_from_slice(content);
             } else {
                 data = Vec::new();
@@ -430,7 +450,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             carriage = chunk.ends_with(b"\r");
         }
 
-        Ok((size <= self.max_size).then_some(data))
+        Ok(fits.then_some(data))
     }
 
     /// Routes a message to each of its recipients, returning the SMTP reply
@@ -1629,6 +1649,26 @@ mod tests {
         let mut line = String::new();
         read_line(&mut reader, &mut line).await;
         assert_eq!(line, "QUIT\r\n");
+    }
+
+    #[tokio::test]
+    async fn test_read_data_too_costly() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
+        session.max_lines = 100;
+
+        let long = "x".repeat(HEADERS_SIZE);
+        for (input, fits) in [
+            (format!("Subject: Hi\r\n\r\n{long}\r\n"), true),
+            (format!("Subject: {long}\r\n\r\nBody\r\n"), false),
+            ("\r\n".repeat(100), true),
+            ("\r\n".repeat(101), false),
+        ] {
+            let input = format!("{input}.\r\n");
+            let mut reader = BufReader::new(input.as_bytes());
+            let data = session.read_data(&mut reader).await.unwrap();
+            assert_eq!(data.is_some(), fits);
+        }
     }
 
     #[tokio::test]
