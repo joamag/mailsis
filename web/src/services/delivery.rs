@@ -359,17 +359,25 @@ async fn read_reply<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Reply, Fa
     }
 }
 
+/// Writes to the other server, waiting for everything to leave, as an
+/// encrypted connection may keep the end to itself otherwise.
+async fn write<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+    data: &[u8],
+) -> Result<(), Failure> {
+    let failed =
+        |failure: std::io::Error| Failure::Transient(format!("The connection failed: {failure}"));
+    stream.get_mut().write_all(data).await.map_err(failed)?;
+    stream.get_mut().flush().await.map_err(failed)
+}
+
 /// Sends a command and reads its answer, which must be one of `expected`.
 async fn command<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     line: &str,
     expected: &[u16],
 ) -> Result<Reply, Failure> {
-    stream
-        .get_mut()
-        .write_all(format!("{line}\r\n").as_bytes())
-        .await
-        .map_err(|failure| Failure::Transient(format!("The connection failed: {failure}")))?;
+    write(stream, format!("{line}\r\n").as_bytes()).await?;
     let reply = read_reply(stream).await?;
     if expected.contains(&reply.code) {
         Ok(reply)
@@ -405,11 +413,7 @@ async fn transaction<S: AsyncRead + AsyncWrite + Unpin>(
     command(stream, &format!("MAIL FROM:<{from}>"), &[250]).await?;
     command(stream, &format!("RCPT TO:<{recipient}>"), &[250, 251]).await?;
     command(stream, "DATA", &[354]).await?;
-    stream
-        .get_mut()
-        .write_all(&dot_stuff(raw))
-        .await
-        .map_err(|failure| Failure::Transient(format!("The connection failed: {failure}")))?;
+    write(stream, &dot_stuff(raw)).await?;
     let reply = read_reply(stream).await?;
     if reply.code != 250 {
         return Err(reply.failure());
@@ -1032,6 +1036,44 @@ pub mod tests {
         .expect("Waited for the answer to QUIT");
         assert_eq!(result, Ok(()));
         assert_eq!(answers.await.unwrap(), "QUIT");
+    }
+
+    #[tokio::test]
+    async fn test_transaction_encrypted_and_large() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../certs");
+        let config = load_tls_server_config(
+            &format!("{root}/server.cert.pem"),
+            &format!("{root}/server.key.pem"),
+        )
+        .unwrap();
+        let (client, server) = tokio::io::duplex(1024);
+        let answers = tokio::spawn(async move {
+            let acceptor = TlsAcceptor::from(Arc::new(config));
+            let mut server = BufReader::new(acceptor.accept(server).await.unwrap());
+            for answer in ["250 OK\r\n", "250 OK\r\n", "354 Go on\r\n"] {
+                line(&mut server).await;
+                server.get_mut().write_all(answer.as_bytes()).await.unwrap();
+                server.get_mut().flush().await.unwrap();
+            }
+            while line(&mut server).await != "." {}
+            server.get_mut().write_all(b"250 Queued\r\n").await.unwrap();
+            server.get_mut().flush().await.unwrap();
+        });
+
+        // The end of the email leaves too, though the connection is slower
+        // than the encryption
+        let name = ServerName::try_from("localhost").unwrap();
+        let client = opportunistic_tls().unwrap().connect(name, client);
+        let mut client = BufReader::new(client.await.unwrap());
+        let raw = "Subject: Hi\r\n\r\nBody\r\n".repeat(1000);
+        let result = timeout(
+            Duration::from_secs(2),
+            transaction(&mut client, "nora@example.com", "a@b.c", raw.as_bytes()),
+        )
+        .await
+        .expect("Waited for the answer to an email that never left");
+        assert_eq!(result, Ok(()));
+        answers.await.unwrap();
     }
 
     #[tokio::test]

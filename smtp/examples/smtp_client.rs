@@ -9,7 +9,7 @@ use mailsis_utils::{generate_random_file, get_crate_root, read_large_file};
 use tokio::fs::remove_file;
 
 /// Size of the random file in MB
-const FILE_SIZE_MB: usize = 100;
+const FILE_SIZE_MB: usize = 25;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {

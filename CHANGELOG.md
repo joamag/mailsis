@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Fixed emails with text that isn't UTF-8 being stored damaged - [#25](https://github.com/joamag/mailsis/issues/25)
 * Fixed half an email being stored when the connection was lost - [#25](https://github.com/joamag/mailsis/issues/25)
 * Fixed the sender of an email being able to forge the results of its checks - [#25](https://github.com/joamag/mailsis/issues/25)
+* Fixed the delivery of large emails to other servers stopping before their end - [#25](https://github.com/joamag/mailsis/issues/25)
 * Fixed the servers of the Docker images failing to start without extra files - [#19](https://github.com/joamag/mailsis/issues/19)
 * Fixed the emails of the Docker images being lost, by keeping them in a volume - [#19](https://github.com/joamag/mailsis/issues/19)
 * Fixed the IMAP server of the Docker images listening on the port of the SMTP server - [#19](https://github.com/joamag/mailsis/issues/19)

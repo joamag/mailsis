@@ -132,14 +132,8 @@ impl MessageTransformer for EmailAuthTransformer {
                     result = %dmarc_str,
                     "DMARC verification"
                 );
-                if self.reject
-                    && dmarc_str == "fail"
-                    && dmarc_output.dmarc_record().is_some_and(asks_rejection)
-                {
-                    message.refused = Some(format!(
-                        "Not accepted due to the DMARC policy of {}",
-                        dmarc_output.domain()
-                    ));
+                if self.reject {
+                    message.refused = refusal(&dmarc_output, dmarc_str);
                 }
 
                 let dmarc_policy_result = dmarc_output.policy();
@@ -210,6 +204,18 @@ fn dmarc_verdict(output: &DmarcOutput, temporary: bool) -> &'static str {
         Some(_) => "fail",
         None => "none",
     }
+}
+
+/// Returns the reason to refuse a message with the given DMARC result, or
+/// nothing when it is not refused.
+fn refusal(output: &DmarcOutput, result: &str) -> Option<String> {
+    let refused = result == "fail" && output.dmarc_record().is_some_and(asks_rejection);
+    refused.then(|| {
+        format!(
+            "Not accepted due to the DMARC policy of {}",
+            header_token(output.domain())
+        )
+    })
 }
 
 /// Tells whether a DMARC record asks for the messages that fail to be refused,
@@ -309,6 +315,31 @@ mod tests {
             .with_dkim_result(timeout.clone())
             .with_spf_result(timeout);
         assert_eq!(dmarc_verdict(&unknown, false), "temperror");
+    }
+
+    #[test]
+    fn test_refusal() {
+        let strict = DmarcOutput::new("strict.example".to_string())
+            .with_record(record("v=DMARC1; p=reject"));
+        assert_eq!(
+            refusal(&strict, "fail").as_deref(),
+            Some("Not accepted due to the DMARC policy of strict.example")
+        );
+        for result in ["pass", "temperror", "permerror", "none"] {
+            assert_eq!(refusal(&strict, result), None);
+        }
+
+        let lax =
+            DmarcOutput::new("lax.example".to_string()).with_record(record("v=DMARC1; p=none"));
+        assert_eq!(refusal(&lax, "fail"), None);
+        assert_eq!(refusal(&DmarcOutput::default(), "fail"), None);
+
+        // The reply can't be broken by the domain, which the sender writes
+        let broken = DmarcOutput::new("x\r\n250 OK.example".to_string())
+            .with_record(record("v=DMARC1; p=reject"));
+        assert!(refusal(&broken, "fail")
+            .unwrap()
+            .ends_with(" x250OK.example"));
     }
 
     #[test]

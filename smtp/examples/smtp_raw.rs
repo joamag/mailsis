@@ -10,7 +10,7 @@ use tokio_rustls::{rustls::pki_types::ServerName, TlsConnector, TlsStream};
 use uuid::Uuid;
 
 /// Size of the random file in bytes
-const RANDOM_FILE_SIZE: usize = 100 * 1024 * 1024;
+const RANDOM_FILE_SIZE: usize = 25 * 1024 * 1024;
 
 /// Size of the chunks to send in bytes
 const CHUNK_SIZE: usize = 16384;
@@ -129,6 +129,7 @@ async fn write_command<W: AsyncWrite + Unpin>(
     writer
         .write_all(format!("{message}\r\n").as_bytes())
         .await?;
+    writer.flush().await?;
     Ok(())
 }
 
@@ -137,6 +138,7 @@ async fn write_data<W: AsyncWrite + Unpin>(
     message: &str,
 ) -> Result<(), Box<dyn Error>> {
     writer.write_all(message.as_bytes()).await?;
+    writer.flush().await?;
     Ok(())
 }
 

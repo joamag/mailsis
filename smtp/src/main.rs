@@ -592,6 +592,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             .write_all(format!("{code}{separator}{message}\r\n").as_bytes())
             .await
             .ok();
+        writer.flush().await.ok();
     }
 
     async fn write_response<W: AsyncWrite + Unpin>(
