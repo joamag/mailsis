@@ -18,7 +18,7 @@ mod uploads;
 use mailsis_utils::Database;
 
 pub use self::{
-    deliveries::{Deliveries, DeliveryRecord, DeliveryState, Outcome},
+    deliveries::{domain_of, Deliveries, DeliveryRecord, DeliveryState, Outcome},
     drafts::Drafts,
     outbox::{HeldEmail, Outbox},
     profiles::Profiles,

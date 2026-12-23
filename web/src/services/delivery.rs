@@ -7,7 +7,11 @@
 //! schedule, until it is given up. Where a delivery stands is told to the
 //! sender, with the reason of the other server when it failed.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use chrono::Utc;
 use mail_auth::{common::cache::NoCache, MessageAuthenticator, MX};
@@ -19,7 +23,7 @@ use tokio::{
         BufReader,
     },
     net::TcpStream,
-    task::JoinSet,
+    task::{Id, JoinError, JoinSet},
     time::{sleep, timeout},
 };
 use tokio_rustls::{
@@ -36,7 +40,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     app::{ApiError, SharedState},
-    data::{DeliveryRecord, DeliveryState, Outcome},
+    data::{domain_of, DeliveryRecord, DeliveryState, Outcome},
 };
 
 /// Port of the SMTP servers that take mail from other servers.
@@ -62,6 +66,10 @@ const SERVERS: usize = 3;
 
 /// Deliveries tried at once.
 const DELIVERIES: usize = 10;
+
+/// Deliveries tried at once to the same domain, so that one whose servers
+/// are slow leaves room for the others.
+const DOMAIN_DELIVERIES: usize = 2;
 
 /// Lines of an answer read at most, so that a server can't send one forever.
 const LINES: usize = 100;
@@ -313,23 +321,30 @@ impl Reply {
 /// Reads an answer, of one line or several, as `250-...` then `250 ...`.
 async fn read_reply<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Reply, Failure> {
     let mut lines = Vec::new();
-    let mut line = String::new();
+    let mut bytes = Vec::new();
     loop {
-        line.clear();
-        let read = timeout(WAIT, (&mut *reader).take(LINE_LENGTH).read_line(&mut line))
-            .await
-            .map_err(|_| Failure::Transient("The other server stopped answering".to_string()))?
-            .map_err(|failure| Failure::Transient(format!("The connection failed: {failure}")))?;
-        if read == 0 || line.len() < 3 || lines.len() >= LINES {
+        bytes.clear();
+        let read = timeout(
+            WAIT,
+            (&mut *reader)
+                .take(LINE_LENGTH)
+                .read_until(b'\n', &mut bytes),
+        )
+        .await
+        .map_err(|_| Failure::Transient("The other server stopped answering".to_string()))?
+        .map_err(|failure| Failure::Transient(format!("The connection failed: {failure}")))?;
+        if read < 3 || lines.len() >= LINES {
             return Err(Failure::Transient(
                 "The other server closed the connection".to_string(),
             ));
         }
-        if !line.ends_with('\n') && read as u64 == LINE_LENGTH {
+        if !bytes.ends_with(b"\n") && read as u64 == LINE_LENGTH {
             return Err(Failure::Transient(
                 "The other server answered a line too long".to_string(),
             ));
         }
+        // Read the text in whatever charset it is, as only the code counts
+        let line = String::from_utf8_lossy(&bytes);
         // Take the code from three digits only, as a byte slice could cut a character
         let code = line
             .get(..3)
@@ -379,7 +394,8 @@ pub fn dot_stuff(raw: &str) -> Vec<u8> {
     data
 }
 
-/// Sends the email, once the greeting was done, and says goodbye.
+/// Sends the email, once the greeting was done, and says goodbye without
+/// waiting for the answer, as the email is accepted by then.
 async fn transaction<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     from: &str,
@@ -398,7 +414,7 @@ async fn transaction<S: AsyncRead + AsyncWrite + Unpin>(
     if reply.code != 250 {
         return Err(reply.failure());
     }
-    let _ = command(stream, "QUIT", &[221]).await;
+    let _ = timeout(Duration::ZERO, stream.get_mut().write_all(b"QUIT\r\n")).await;
     Ok(())
 }
 
@@ -453,9 +469,8 @@ async fn attempt(
     recipient: &str,
     raw: &str,
 ) -> Result<(String, bool), (String, Failure)> {
-    let domain = recipient.rsplit('@').next().unwrap_or_default();
     let servers = delivery
-        .servers(domain)
+        .servers(&domain_of(recipient))
         .await
         .map_err(|failure| (String::new(), failure))?;
     let mut last = (
@@ -557,8 +572,51 @@ async fn deliver(state: SharedState, delivery: DeliveryRecord) -> Result<(), Api
     Ok(())
 }
 
+/// The deliveries being tried, each with its domain.
+#[derive(Default)]
+pub struct Running {
+    tasks: JoinSet<Result<(), ApiError>>,
+    domains: HashMap<Id, String>,
+}
+
+impl Running {
+    /// Returns how many deliveries to `domain` are being tried.
+    fn of(&self, domain: &str) -> usize {
+        self.domains.values().filter(|each| *each == domain).count()
+    }
+
+    /// Returns the domains that have no room for another delivery.
+    fn full(&self) -> Vec<String> {
+        let domains: HashSet<&String> = self.domains.values().collect();
+        domains
+            .into_iter()
+            .filter(|domain| self.of(domain) >= DOMAIN_DELIVERIES)
+            .cloned()
+            .collect()
+    }
+
+    /// Starts trying a delivery, on its own.
+    fn start(&mut self, state: SharedState, delivery: DeliveryRecord) {
+        let domain = domain_of(&delivery.recipient);
+        let task = self.tasks.spawn(deliver(state, delivery));
+        self.domains.insert(task.id(), domain);
+    }
+
+    /// Waits for a try to end, whether well, badly or in a panic, and gives
+    /// back its room, or returns nothing when none is running.
+    async fn next(&mut self) -> Option<Result<Result<(), ApiError>, JoinError>> {
+        let ended = self.tasks.join_next_with_id().await?;
+        let id = match &ended {
+            Ok((id, _)) => *id,
+            Err(failure) => failure.id(),
+        };
+        self.domains.remove(&id);
+        Some(ended.map(|(_, result)| result))
+    }
+}
+
 /// Logs how a try that ran on its own ended, when it failed or panicked.
-fn report(result: Result<Result<(), ApiError>, tokio::task::JoinError>) {
+fn report(result: Result<Result<(), ApiError>, JoinError>) {
     match result {
         Ok(Ok(())) => {}
         Ok(Err(failure)) => error!(error = ?failure, "Failed to deliver an email"),
@@ -567,38 +625,43 @@ fn report(result: Result<Result<(), ApiError>, tokio::task::JoinError>) {
 }
 
 /// Starts the deliveries whose time came, as many as `running` has room
-/// for, each taken for a while so that no other try takes it meanwhile,
-/// and returns how many.
-pub async fn deliver_due(
-    state: &SharedState,
-    running: &mut JoinSet<Result<(), ApiError>>,
-) -> Result<usize, ApiError> {
-    let free = DELIVERIES.saturating_sub(running.len());
-    if free == 0 {
-        return Ok(0);
-    }
+/// for, in all and for each domain, each taken for a while so that no other
+/// try takes it meanwhile, and returns how many.
+pub async fn deliver_due(state: &SharedState, running: &mut Running) -> Result<usize, ApiError> {
     let now = Utc::now().timestamp_millis();
-    let due = state.data.deliveries.due(now, free as i64).await?;
+    let deliveries = &state.data.deliveries;
     let mut count = 0;
-    for delivery in due {
-        if state
-            .data
-            .deliveries
-            .claim(&delivery.id, delivery.next_try, now + LEASE)
-            .await?
-        {
-            running.spawn(deliver(state.clone(), delivery));
-            count += 1;
+    loop {
+        let free = DELIVERIES.saturating_sub(running.tasks.len());
+        if free == 0 {
+            return Ok(count);
         }
+
+        // Look again after each round, as the deliveries to a domain that
+        // got full may have hidden those to the others
+        let due = deliveries.due(now, &running.full(), free as i64).await?;
+        let mut started = 0;
+        for delivery in due {
+            if running.of(&domain_of(&delivery.recipient)) < DOMAIN_DELIVERIES
+                && deliveries.claim(&delivery.id, now, now + LEASE).await?
+            {
+                running.start(state.clone(), delivery);
+                started += 1;
+            }
+        }
+        if started == 0 {
+            return Ok(count);
+        }
+        count += started;
     }
-    Ok(count)
 }
 
-/// Tries the deliveries whose time came, up to `DELIVERIES` at once, until
-/// the server stops, so that a slow server holds up only its own.
+/// Tries the deliveries whose time came, up to `DELIVERIES` at once and
+/// `DOMAIN_DELIVERIES` for each domain, until the server stops, so that a
+/// slow server holds up only the emails to its own domain.
 pub fn spawn_delivery(state: SharedState) {
     tokio::spawn(async move {
-        let mut running = JoinSet::new();
+        let mut running = Running::default();
         loop {
             if let Err(failure) = deliver_due(&state, &mut running).await {
                 error!(error = ?failure, "Failed to deliver emails");
@@ -606,7 +669,7 @@ pub fn spawn_delivery(state: SharedState) {
             tokio::select! {
                 _ = state.sending.wake.notified() => {}
                 _ = sleep(TICK) => {}
-                Some(result) = running.join_next(), if !running.is_empty() => report(result),
+                Some(result) = running.next(), if !running.tasks.is_empty() => report(result),
             }
         }
     });
@@ -659,6 +722,7 @@ pub mod tests {
         script: &Script,
         offer: bool,
         received: &mut Received,
+        kept: &Mutex<Vec<Received>>,
     ) -> bool {
         loop {
             let command = line(stream).await;
@@ -696,10 +760,8 @@ pub mod tests {
                     received.data.push_str(&data);
                     received.data.push('\n');
                 }
+                kept.lock().unwrap().push(received.clone());
                 "250 Queued".to_string()
-            } else if upper == "QUIT" {
-                stream.get_mut().write_all(b"221 Bye\r\n").await.unwrap();
-                return false;
             } else {
                 return false;
             };
@@ -709,6 +771,20 @@ pub mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    /// Starts a server that takes connections and never says a word, and
+    /// returns its address.
+    async fn silent_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Ok(connection) = listener.accept().await {
+                kept.push(connection);
+            }
+        });
+        port
     }
 
     /// Starts a stand-in SMTP server that answers each connection with
@@ -741,14 +817,11 @@ pub mod tests {
                         .write_all(b"220 fake ESMTP\r\n")
                         .await
                         .unwrap();
-                    if speak(&mut plain, &script, script.starttls, &mut message).await {
+                    if speak(&mut plain, &script, script.starttls, &mut message, &kept).await {
                         let secure = acceptor.accept(plain.into_inner()).await.unwrap();
                         let mut secure = BufReader::new(secure);
                         message.encrypted = true;
-                        speak(&mut secure, &script, false, &mut message).await;
-                    }
-                    if !message.to.is_empty() {
-                        kept.lock().unwrap().push(message);
+                        speak(&mut secure, &script, false, &mut message, &kept).await;
                     }
                 });
             }
@@ -876,6 +949,16 @@ pub mod tests {
             ))
         );
 
+        // An answer in another charset, as Latin-1, still tells its code
+        let mut reader = BufReader::new(&b"250 Aceite, at\xe9 j\xe1\r\n"[..]);
+        assert_eq!(
+            read_reply(&mut reader).await.unwrap(),
+            Reply {
+                code: 250,
+                lines: vec!["Aceite, at\u{fffd} j\u{fffd}".to_string()],
+            }
+        );
+
         // A code is three digits, whatever characters follow
         for nonsense in ["25é OK\r\n", "2€\r\n", "+25 OK\r\n", "é\r\n"] {
             let mut reader = BufReader::new(nonsense.as_bytes());
@@ -923,6 +1006,32 @@ pub mod tests {
             b"a\r\n..b\r\n...\r\n\r\n.\r\n"
         );
         assert_eq!(dot_stuff("."), b"..\r\n.\r\n");
+    }
+
+    #[tokio::test]
+    async fn test_transaction_without_goodbye() {
+        let (client, server) = tokio::io::duplex(1024);
+        let answers = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            for answer in ["250 OK\r\n", "250 OK\r\n", "354 Go on\r\n"] {
+                line(&mut server).await;
+                server.get_mut().write_all(answer.as_bytes()).await.unwrap();
+            }
+            while line(&mut server).await != "." {}
+            server.get_mut().write_all(b"250 Queued\r\n").await.unwrap();
+            line(&mut server).await
+        });
+
+        // An accepted email is done with, even when QUIT is never answered
+        let mut client = BufReader::new(client);
+        let result = timeout(
+            Duration::from_secs(2),
+            transaction(&mut client, "nora@example.com", "a@b.c", "Hi"),
+        )
+        .await
+        .expect("Waited for the answer to QUIT");
+        assert_eq!(result, Ok(()));
+        assert_eq!(answers.await.unwrap(), "QUIT");
     }
 
     #[tokio::test]
@@ -1063,9 +1172,9 @@ pub mod tests {
     /// Tries the deliveries whose time came, all at once, and returns how
     /// many, once all ended.
     async fn deliver_all(state: &SharedState) -> usize {
-        let mut running = JoinSet::new();
+        let mut running = Running::default();
         let count = deliver_due(state, &mut running).await.unwrap();
-        while let Some(result) = running.join_next().await {
+        while let Some(result) = running.next().await {
             result.unwrap().unwrap();
         }
         count
@@ -1077,12 +1186,14 @@ pub mod tests {
         assert_eq!(deliveries(&app).await[0].state, DeliveryState::Sending);
 
         // A worker with no room left starts nothing
-        let mut running = JoinSet::new();
+        let mut running = Running::default();
         for _ in 0..DELIVERIES {
-            running.spawn(std::future::pending::<Result<(), ApiError>>());
+            running
+                .tasks
+                .spawn(std::future::pending::<Result<(), ApiError>>());
         }
         assert_eq!(deliver_due(&app.state, &mut running).await.unwrap(), 0);
-        running.abort_all();
+        running.tasks.abort_all();
 
         assert_eq!(deliver_all(&app.state).await, 1);
         let delivered = &deliveries(&app).await[0];
@@ -1095,6 +1206,44 @@ pub mod tests {
 
         // Nothing is tried twice
         assert_eq!(deliver_all(&app.state).await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_deliver_due_domains() {
+        let silent = silent_server().await;
+        let (port, received) = fake_server(accepting(false)).await;
+        let app = TestApp::with(|state| {
+            let hosts = &mut state.delivery.hosts;
+            hosts.insert("slow.example".to_string(), format!("127.0.0.1:{silent}"));
+            hosts.insert("northpier.example".to_string(), format!("127.0.0.1:{port}"));
+        })
+        .await;
+        let crowd: Vec<String> = (0..DELIVERIES)
+            .map(|index| format!("p{index}@Slow.example"))
+            .collect();
+        for to in [json!(crowd), json!(["tomas@northpier.example"])] {
+            let outgoing: Outgoing =
+                serde_json::from_value(json!({ "to": to, "body": "Hello" })).unwrap();
+            hold(&app.state, "nora@example.com", &outgoing)
+                .await
+                .unwrap();
+            release_due(&app.state).await.unwrap();
+        }
+
+        // A server that never answers takes only the room of its domain
+        let mut running = Running::default();
+        let started = deliver_due(&app.state, &mut running).await.unwrap();
+        assert_eq!(started, DOMAIN_DELIVERIES + 1);
+        assert_eq!(deliver_due(&app.state, &mut running).await.unwrap(), 0);
+        report(running.next().await.unwrap());
+        assert_eq!(received.lock().unwrap()[0].to, "tomas@northpier.example");
+
+        // Its room is given back once a try ends, even when it ends badly
+        running.tasks.abort_all();
+        while let Some(result) = running.next().await {
+            report(result);
+        }
+        assert!(running.full().is_empty());
     }
 
     #[tokio::test]

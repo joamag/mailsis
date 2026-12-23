@@ -218,9 +218,11 @@ const MIGRATIONS: &[Migration] = &[Migration {
                 account VARCHAR(255) NOT NULL, \
                 message VARCHAR(255) NOT NULL, \
                 recipient VARCHAR(255) NOT NULL, \
+                domain VARCHAR(255) NOT NULL, \
                 state VARCHAR(16) NOT NULL, \
                 attempts BIGINT NOT NULL, \
                 next_try BIGINT NOT NULL, \
+                kept_until BIGINT NOT NULL, \
                 reason TEXT NOT NULL, \
                 host VARCHAR(255) NOT NULL, \
                 encrypted BIGINT NOT NULL, \

@@ -98,6 +98,15 @@ fn record_of(row: &AnyRow) -> DataResult<DeliveryRecord> {
     })
 }
 
+/// Returns the domain of an address, in lowercase.
+pub fn domain_of(address: &str) -> String {
+    address
+        .rsplit('@')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
 /// The deliveries of the emails to their recipients.
 #[derive(Debug, Clone)]
 pub struct Deliveries {
@@ -120,16 +129,19 @@ impl Deliveries {
         now: i64,
     ) -> DataResult<()> {
         sqlx::query(&self.database.sql(
-            "INSERT INTO deliveries (id, account, message, recipient, state, attempts, next_try, \
-             reason, host, encrypted, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO deliveries (id, account, message, recipient, domain, state, attempts, \
+             next_try, kept_until, reason, host, encrypted, created, updated) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ))
         .bind(Uuid::new_v4().to_string())
         .bind(account)
         .bind(message)
         .bind(recipient)
+        .bind(domain_of(recipient))
         .bind(outcome.state.as_str())
         .bind(0_i64)
         .bind(now)
+        .bind(0_i64)
         .bind(outcome.reason)
         .bind(outcome.host)
         .bind(outcome.encrypted as i64)
@@ -171,16 +183,33 @@ impl Deliveries {
     }
 
     /// Returns up to `limit` deliveries whose next try came by `now`, the
-    /// longest waiting first.
-    pub async fn due(&self, now: i64, limit: i64) -> DataResult<Vec<DeliveryRecord>> {
+    /// longest waiting first, but those kept by another try and those to
+    /// the domains `besides`.
+    pub async fn due(
+        &self,
+        now: i64,
+        besides: &[String],
+        limit: i64,
+    ) -> DataResult<Vec<DeliveryRecord>> {
+        let others = if besides.is_empty() {
+            String::new()
+        } else {
+            format!("AND domain NOT IN ({}) ", in_list(besides.len()))
+        };
         let sql = format!(
             "SELECT {COLUMNS} FROM deliveries WHERE state IN (?, ?) AND next_try <= ? \
-             ORDER BY next_try LIMIT ?"
+             AND kept_until <= ? {others}ORDER BY next_try LIMIT ?"
         );
-        sqlx::query(&self.database.sql(&sql))
+        let sql = self.database.sql(&sql);
+        let mut query = sqlx::query(&sql)
             .bind(DeliveryState::Sending.as_str())
             .bind(DeliveryState::Retrying.as_str())
             .bind(now)
+            .bind(now);
+        for domain in besides {
+            query = query.bind(domain);
+        }
+        query
             .bind(limit)
             .fetch_all(self.database.pool())
             .await?
@@ -189,17 +218,18 @@ impl Deliveries {
             .collect()
     }
 
-    /// Takes a delivery for a try, if it is still due as it was seen, with
-    /// `next_try` then, keeping it until `until`, and tells whether it was
-    /// taken, so that two tries never take the same one.
-    pub async fn claim(&self, id: &str, next_try: i64, until: i64) -> DataResult<bool> {
+    /// Takes a delivery due by `now` for a try, keeping it until `until`,
+    /// and tells whether it was taken, so that two tries never take the
+    /// same one.
+    pub async fn claim(&self, id: &str, now: i64, until: i64) -> DataResult<bool> {
         let result = sqlx::query(&self.database.sql(
-            "UPDATE deliveries SET next_try = ? WHERE id = ? AND next_try = ? \
-             AND state IN (?, ?)",
+            "UPDATE deliveries SET kept_until = ? WHERE id = ? AND next_try <= ? \
+             AND kept_until <= ? AND state IN (?, ?)",
         ))
         .bind(until)
         .bind(id)
-        .bind(next_try)
+        .bind(now)
+        .bind(now)
         .bind(DeliveryState::Sending.as_str())
         .bind(DeliveryState::Retrying.as_str())
         .execute(self.database.pool())
@@ -208,7 +238,7 @@ impl Deliveries {
     }
 
     /// Records how a try of a delivery ended, its tries so far, and when it
-    /// is tried again.
+    /// is tried again, no longer kept by that try.
     pub async fn update(
         &self,
         id: &str,
@@ -218,8 +248,8 @@ impl Deliveries {
         updated: i64,
     ) -> DataResult<()> {
         sqlx::query(&self.database.sql(
-            "UPDATE deliveries SET state = ?, attempts = ?, next_try = ?, reason = ?, host = ?, \
-             encrypted = ?, updated = ? WHERE id = ?",
+            "UPDATE deliveries SET state = ?, attempts = ?, next_try = ?, kept_until = 0, \
+             reason = ?, host = ?, encrypted = ?, updated = ? WHERE id = ?",
         ))
         .bind(outcome.state.as_str())
         .bind(attempts)
@@ -258,6 +288,12 @@ mod tests {
             assert_eq!(DeliveryState::parse(state.as_str()), state);
         }
         assert_eq!(DeliveryState::parse("unknown"), DeliveryState::Sending);
+    }
+
+    #[test]
+    fn test_domain_of() {
+        assert_eq!(domain_of("Ana@NorthPier.example"), "northpier.example");
+        assert_eq!(domain_of("nobody"), "nobody");
     }
 
     #[tokio::test]
@@ -346,15 +382,15 @@ mod tests {
             .await
             .unwrap();
 
-        let due = deliveries.due(20, 10).await.unwrap();
+        let due = deliveries.due(20, &[], 10).await.unwrap();
         assert_eq!(
             due.iter()
                 .map(|record| record.recipient.as_str())
                 .collect::<Vec<_>>(),
             vec!["first@b.c", "late@b.c"]
         );
-        assert_eq!(deliveries.due(20, 1).await.unwrap().len(), 1);
-        assert!(deliveries.due(9, 10).await.unwrap().is_empty());
+        assert_eq!(deliveries.due(20, &[], 1).await.unwrap().len(), 1);
+        assert!(deliveries.due(9, &[], 10).await.unwrap().is_empty());
 
         // A delivery that waits is due again once its time comes
         let retrying = Outcome {
@@ -367,8 +403,8 @@ mod tests {
             .update(&due[0].id, &retrying, 1, 100, 30)
             .await
             .unwrap();
-        assert_eq!(deliveries.due(99, 10).await.unwrap().len(), 1);
-        let again = deliveries.due(100, 10).await.unwrap();
+        assert_eq!(deliveries.due(99, &[], 10).await.unwrap().len(), 1);
+        let again = deliveries.due(100, &[], 10).await.unwrap();
         let first = again.iter().find(|record| record.id == due[0].id).unwrap();
         assert_eq!(first.state, DeliveryState::Retrying);
         assert_eq!(first.attempts, 1);
@@ -388,11 +424,31 @@ mod tests {
             .await
             .unwrap();
         assert!(deliveries
-            .due(i64::MAX, 10)
+            .due(i64::MAX, &[], 10)
             .await
             .unwrap()
             .iter()
             .all(|record| record.id != due[1].id));
+    }
+
+    #[tokio::test]
+    async fn test_due_besides() {
+        let (data, _, _temp_dir) = test_data().await;
+        let deliveries = &data.deliveries;
+        for recipient in ["a@Slow.example", "b@slow.example", "c@quick.example"] {
+            deliveries
+                .create("nora@example.com", "m1", recipient, &SENDING, 10)
+                .await
+                .unwrap();
+        }
+
+        // The domains left out leave their place to the others
+        let due = deliveries
+            .due(10, &["slow.example".to_string()], 1)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].recipient, "c@quick.example");
     }
 
     #[tokio::test]
@@ -403,13 +459,16 @@ mod tests {
             .create("nora@example.com", "m1", "a@b.c", &SENDING, 10)
             .await
             .unwrap();
-        let due = deliveries.due(10, 10).await.unwrap();
+        let due = deliveries.due(10, &[], 10).await.unwrap();
 
-        // Only one try takes it, and it waits until its time
+        // Only one try takes it, and not before its time, and keeps it for a while
+        assert!(!deliveries.claim(&due[0].id, 9, 500).await.unwrap());
         assert!(deliveries.claim(&due[0].id, 10, 500).await.unwrap());
         assert!(!deliveries.claim(&due[0].id, 10, 500).await.unwrap());
-        assert!(deliveries.due(499, 10).await.unwrap().is_empty());
-        assert_eq!(deliveries.due(500, 10).await.unwrap().len(), 1);
+        assert!(deliveries.due(499, &[], 10).await.unwrap().is_empty());
+        let again = deliveries.due(500, &[], 10).await.unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].next_try, 10);
 
         // One that ended can't be taken
         let delivered = Outcome {
