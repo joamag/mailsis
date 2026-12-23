@@ -66,7 +66,9 @@ pub struct SmtpConfig {
     #[serde(default)]
     pub auth: AuthConfig,
 
-    #[serde(default)]
+    /// The handlers by name, only the `local` one of the default routing
+    /// when none is defined.
+    #[serde(default = "default_handlers")]
     pub handlers: HashMap<String, HandlerConfig>,
 
     #[serde(default)]
@@ -447,6 +449,16 @@ fn default_handler_name() -> String {
     "local".to_string()
 }
 
+fn default_handlers() -> HashMap<String, HandlerConfig> {
+    HashMap::from([(
+        default_handler_name(),
+        HandlerConfig::FileStorage {
+            path: default_mailbox_path(),
+            metadata: default_true(),
+        },
+    )])
+}
+
 fn default_reject_code() -> u16 {
     550
 }
@@ -663,6 +675,21 @@ users_only = false
     }
 
     #[test]
+    fn test_parse_own_handlers() {
+        let toml = r#"
+[smtp]
+
+[smtp.handlers.refuse]
+type = "reject"
+"#;
+
+        // The handlers of a config are the only ones, with none added to them
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.smtp.handlers.len(), 1);
+        assert!(config.smtp.handlers.contains_key("refuse"));
+    }
+
+    #[test]
     fn test_parse_defaults() {
         let toml = r#"
 [smtp]
@@ -677,6 +704,11 @@ users_only = false
         assert_eq!(config.smtp.tls.cert, "certs/server.cert.pem");
         assert_eq!(config.smtp.tls.key, "certs/server.key.pem");
         assert_eq!(config.smtp.auth.credentials_file, "passwords/example.txt");
+        assert_eq!(config.smtp.handlers.len(), 1);
+        assert!(matches!(
+            &config.smtp.handlers[&config.smtp.routing.default],
+            HandlerConfig::FileStorage { path, metadata: true } if path == "mailbox"
+        ));
         assert_eq!(config.mailbox.path, "mailbox");
         assert_eq!(
             config.mailbox.database,

@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Made the SMTP server record how each email was received and where it was routed - [#21](https://github.com/joamag/mailsis/issues/21)
 * Made the SMTP server accept an email only once it is stored - [#25](https://github.com/joamag/mailsis/issues/25)
 * Made the SMTP server take passwords over an encrypted connection only - [#25](https://github.com/joamag/mailsis/issues/25)
+* Made the servers start without a credentials file, with nobody able to sign in - [#19](https://github.com/joamag/mailsis/issues/19)
+* Made the IMAP server take its users from the credentials file of the configuration - [#19](https://github.com/joamag/mailsis/issues/19)
 * Redesigned the README, with a sample session and a diagram of how emails are routed
 * Titles in the steps of the CI workflows
 
@@ -41,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Fixed emails with text that isn't UTF-8 being stored damaged - [#25](https://github.com/joamag/mailsis/issues/25)
 * Fixed half an email being stored when the connection was lost - [#25](https://github.com/joamag/mailsis/issues/25)
 * Fixed the sender of an email being able to forge the results of its checks - [#25](https://github.com/joamag/mailsis/issues/25)
+* Fixed the servers of the Docker images failing to start without extra files - [#19](https://github.com/joamag/mailsis/issues/19)
+* Fixed the emails of the Docker images being lost, by keeping them in a volume - [#19](https://github.com/joamag/mailsis/issues/19)
+* Fixed the IMAP server of the Docker images listening on the port of the SMTP server - [#19](https://github.com/joamag/mailsis/issues/19)
 
 ## [0.2.4] - 2026-04-24
 

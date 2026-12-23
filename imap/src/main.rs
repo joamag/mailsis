@@ -1,9 +1,9 @@
 use std::{error::Error, path::PathBuf, sync::Arc};
 
 use mailsis_utils::{
-    get_crate_root, load_config, resolve_url, uid_fetch_range_str, AuthEngine, Database,
-    FileStorageEngine, Folder, KindRule, Mailbox, MailboxConfig, MemoryAuthEngine, MessageEntry,
-    StorageEngine,
+    get_crate_root, load_config, resolve_url, uid_fetch_range_str, AuthConfig, AuthEngine,
+    Database, FileStorageEngine, Folder, KindRule, Mailbox, MailboxConfig, MemoryAuthEngine,
+    MessageEntry, StorageEngine,
 };
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
@@ -615,26 +615,32 @@ async fn main() -> Result<(), Box<dyn Error>> {
         error
     })?;
 
-    let auth_engine = Arc::new(load_credentials("passwords/example.txt").map_err(|error| {
-        error!(error = %error, "Failed to load credentials");
-        error
-    })?);
-
-    // Load the mailbox configuration, shared with the web interface, from
-    // the same file as the SMTP server, falling back to the defaults
+    // Load the credentials and the mailbox configuration, shared with the
+    // other servers, from the same file as them, falling back to the defaults
     let config_path = std::env::var("MAILSIS_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|_| crate_root.join("config.toml"));
-    let mailbox_config = load_config(&config_path)
-        .map(|config| config.mailbox)
+    let (auth_config, mailbox_config) = load_config(&config_path)
+        .map(|config| (config.smtp.auth, config.mailbox))
         .unwrap_or_else(|error| {
             warn!(
                 path = %config_path.display(),
                 error = %error,
                 "Could not load config, using defaults"
             );
-            MailboxConfig::default()
+            (AuthConfig::default(), MailboxConfig::default())
         });
+
+    let auth_engine = Arc::new(load_credentials(&auth_config.credentials_file).map_err(
+        |error| {
+            error!(
+                file = %auth_config.credentials_file,
+                error = %error,
+                "Failed to load credentials"
+            );
+            error
+        },
+    )?);
 
     let storage_engine = Arc::new(FileStorageEngine::new(
         crate_root.join(&mailbox_config.path),
@@ -722,8 +728,10 @@ async fn handle_client<A: AuthEngine + 'static, S: StorageEngine + 'static>(
 /// username:password
 /// username2:password2
 /// ```
+///
+/// Without the file the server starts with no users.
 fn load_credentials(path: &str) -> std::io::Result<MemoryAuthEngine> {
-    MemoryAuthEngine::from_file(path)
+    MemoryAuthEngine::from_file_if_any(path)
 }
 
 #[cfg(test)]
@@ -1333,7 +1341,7 @@ mod tests {
 
     #[test]
     fn test_load_credentials_not_found() {
-        let result = load_credentials("/nonexistent/path.txt");
-        assert!(result.is_err());
+        let engine = load_credentials("/nonexistent/path.txt").unwrap();
+        assert!(engine.is_empty());
     }
 }

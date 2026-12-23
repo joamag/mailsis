@@ -8,6 +8,7 @@
 use std::{collections::HashMap, fmt::Display, fs::read_to_string, io, sync::Arc};
 
 use sha2::{Digest, Sha256};
+use tracing::warn;
 
 /// Result type for authentication operations.
 pub type AuthResult<T> = Result<T, AuthError>;
@@ -103,6 +104,24 @@ impl MemoryAuthEngine {
             }
         }
         Ok(Self::from_map(creds))
+    }
+
+    /// Loads credentials from a file, or none when there is no such file,
+    /// so that a server can start before it has users, with nobody able to
+    /// sign in until then.
+    ///
+    /// Returns an error if the file is there and cannot be read.
+    pub fn from_file_if_any(path: &str) -> io::Result<Self> {
+        match Self::from_file(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                warn!(
+                    file = %path,
+                    "No credentials file, so nobody can sign in, add one with a user:password per line"
+                );
+                Ok(Self::new())
+            }
+            result => result,
+        }
     }
 
     /// Adds a user to the credential store.
@@ -303,6 +322,28 @@ mod tests {
 
         let engine = MemoryAuthEngine::from_file(file_path.to_str().unwrap()).unwrap();
         assert!(engine.is_empty());
+    }
+
+    #[test]
+    fn test_memory_engine_from_file_if_any() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let file_path = temp_dir.path().join("creds.txt");
+        let path = file_path.to_str().unwrap();
+
+        // Without a file there are no users, whatever is tried
+        let engine = MemoryAuthEngine::from_file_if_any(path).unwrap();
+        assert!(engine.is_empty());
+        assert!(engine.authenticate("user@localhost", "password").is_err());
+        assert!(engine.authenticate("", "").is_err());
+
+        std::fs::write(&file_path, "alice:secret\n").unwrap();
+        let engine = MemoryAuthEngine::from_file_if_any(path).unwrap();
+        assert!(engine.authenticate("alice", "secret").is_ok());
+
+        // A file that can't be read is an error, not a missing one, as the
+        // folder that Docker makes of a file missing on the host
+        let folder = temp_dir.path().to_str().unwrap();
+        assert!(MemoryAuthEngine::from_file_if_any(folder).is_err());
     }
 
     #[test]
