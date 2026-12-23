@@ -12,13 +12,15 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use mailsis_utils::{DatabaseError, FileStorageEngine, Mailbox, MailboxError, MemoryAuthEngine};
+use mailsis_utils::{
+    DatabaseError, FileStorageEngine, Mailbox, MailboxError, MemoryAuthEngine, Throttle,
+};
 use serde_json::json;
 use tracing::error;
 
 use crate::{
     data::Data,
-    services::{auth::Throttle, delivery::Delivery, events::Events, send::Sending},
+    services::{delivery::Delivery, events::Events, send::Sending},
 };
 
 /// The state shared by every request.

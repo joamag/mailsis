@@ -28,7 +28,7 @@ use hyper_util::{
 use mail_auth::MessageAuthenticator;
 use mailsis_utils::{
     build_router, get_crate_root, load_config, load_tls_server_config, resolve_url, Database,
-    FileStorageEngine, KindRule, Mailbox, MemoryAuthEngine,
+    FileStorageEngine, KindRule, Mailbox, MemoryAuthEngine, Throttle,
 };
 use tokio::{net::TcpListener, sync::Notify};
 use tokio_rustls::TlsAcceptor;
@@ -40,7 +40,6 @@ use crate::{
     data::Data,
     routes::routes,
     services::{
-        auth::Throttle,
         delivery::{opportunistic_tls, spawn_delivery, Delivery},
         events::{watch, Events},
         send::{spawn_outbox, Sending, Signer},
@@ -114,7 +113,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .map_err(|error| {
             error!(error = %error, "Failed to build message router");
             error
-        })?;
+        })?
+        .with_users(auth.users());
     let local_domains = if config.delivery.local_domains.is_empty() {
         let domains: HashSet<String> = auth
             .users()

@@ -2,12 +2,14 @@
 //!
 //! Checks each message against the sender's published DNS policies and
 //! prepends an `Authentication-Results` header with the outcome. Results
-//! are informational - messages are never rejected. Feature-gated behind
-//! `email-auth`.
+//! are informational, unless the transformer is told to refuse the messages
+//! that fail DMARC when the domain of their sender asks for that.
+//! Feature-gated behind `email-auth`.
 
 use mail_auth::{
-    dmarc::verify::DmarcParameters, spf::verify::SpfParameters, AuthenticatedMessage, DkimResult,
-    DmarcResult, MessageAuthenticator, SpfResult,
+    dmarc::{verify::DmarcParameters, Dmarc, Policy},
+    spf::verify::SpfParameters,
+    AuthenticatedMessage, DkimResult, DmarcOutput, DmarcResult, MessageAuthenticator, SpfResult,
 };
 use tracing::{debug, info, warn};
 
@@ -15,13 +17,15 @@ use crate::{EmailMessage, MessageTransformer, TransformFuture};
 
 /// Transformer that verifies SPF, DKIM, and DMARC authentication for incoming emails.
 ///
-/// Results are informational only, an `Authentication-Results` header is prepended
-/// to the message body and results are logged. Messages are never rejected.
+/// An `Authentication-Results` header is prepended to the message and the results
+/// are logged. Messages are only refused by [`with_reject`](Self::with_reject).
 pub struct EmailAuthTransformer {
     /// The authserv-id used in the Authentication-Results header (typically the server hostname).
     authserv_id: String,
     /// DNS resolver/authenticator for performing verification lookups.
     authenticator: MessageAuthenticator,
+    /// Whether the messages that fail DMARC are refused when their sender asks for that.
+    reject: bool,
 }
 
 impl EmailAuthTransformer {
@@ -39,7 +43,15 @@ impl EmailAuthTransformer {
         Self {
             authserv_id,
             authenticator,
+            reject: false,
         }
+    }
+
+    /// Sets whether the messages that fail DMARC are refused when the domain
+    /// of their sender asks for that.
+    pub fn with_reject(mut self, reject: bool) -> Self {
+        self.reject = reject;
+        self
     }
 }
 
@@ -56,11 +68,11 @@ impl MessageTransformer for EmailAuthTransformer {
 
             let helo_domain = message.helo_domain.as_deref().unwrap_or("unknown");
 
+            // A bounce has no sender, and is checked by the greeting instead
             let from_domain = message
                 .from
-                .rsplit('@')
-                .next()
-                .unwrap_or("unknown")
+                .rsplit_once('@')
+                .map_or(helo_domain, |(_, domain)| domain)
                 .to_string();
 
             // SPF verification
@@ -85,7 +97,7 @@ impl MessageTransformer for EmailAuthTransformer {
             // DKIM verification, use the original raw body to preserve
             // the exact byte sequence the sender signed.
             let dkim_str = if let Some(authenticated_message) =
-                AuthenticatedMessage::parse(message.original_raw().as_bytes())
+                AuthenticatedMessage::parse(message.original_raw())
             {
                 let dkim_output = self.authenticator.verify_dkim(&authenticated_message).await;
                 let dkim_result = dkim_output
@@ -109,28 +121,39 @@ impl MessageTransformer for EmailAuthTransformer {
                         &spf_output,
                     ))
                     .await;
-                let dmarc_result = dmarc_output.dkim_result();
-                let dmarc_spf_result = dmarc_output.spf_result();
-                let dmarc_str = format_dmarc_result(dmarc_result);
-                let dmarc_spf_str = format_dmarc_result(dmarc_spf_result);
+                let temporary = spf_result == SpfResult::TempError
+                    || dkim_output
+                        .iter()
+                        .any(|output| matches!(output.result(), DkimResult::TempError(_)));
+                let dmarc_str = dmarc_verdict(&dmarc_output, temporary);
                 info!(
                     from = %message.from,
-                    dkim = %dmarc_str,
-                    spf = %dmarc_spf_str,
+                    domain = %dmarc_output.domain(),
+                    result = %dmarc_str,
                     "DMARC verification"
                 );
+                if self.reject
+                    && dmarc_str == "fail"
+                    && dmarc_output.dmarc_record().is_some_and(asks_rejection)
+                {
+                    message.refused = Some(format!(
+                        "Not accepted due to the DMARC policy of {}",
+                        dmarc_output.domain()
+                    ));
+                }
 
                 let dmarc_policy_result = dmarc_output.policy();
+                let header_domain = header_token(dmarc_output.domain());
                 let auth_value = format!(
                     "{};\r\n\tspf={} smtp.mailfrom={};\r\n\tdkim={} header.from={};\r\n\tdmarc={} (p={:?}) header.from={}",
                     self.authserv_id,
                     spf_str,
-                    message.from,
+                    header_token(&message.from),
                     result_str,
-                    from_domain,
+                    header_domain,
                     dmarc_str,
                     dmarc_policy_result,
-                    from_domain,
+                    header_domain,
                 );
 
                 message.prepend_header("Authentication-Results", &auth_value);
@@ -143,7 +166,10 @@ impl MessageTransformer for EmailAuthTransformer {
             // If DKIM parsing failed, still add SPF-only results
             let auth_value = format!(
                 "{};\r\n\tspf={} smtp.mailfrom={};\r\n\tdkim={}",
-                self.authserv_id, spf_str, message.from, dkim_str,
+                self.authserv_id,
+                spf_str,
+                header_token(&message.from),
+                dkim_str,
             );
             message.prepend_header("Authentication-Results", &auth_value);
         })
@@ -152,6 +178,45 @@ impl MessageTransformer for EmailAuthTransformer {
     fn name(&self) -> &str {
         "email_auth"
     }
+}
+
+/// Returns an address or domain given by the sender without the characters
+/// that would add results of its own to the header.
+fn header_token(value: &str) -> String {
+    value
+        .chars()
+        .filter(|char| char.is_ascii_graphic() && !matches!(char, ';' | '(' | ')' | '"' | '='))
+        .collect()
+}
+
+/// Returns the DMARC result of a message, which passes when either SPF or DKIM
+/// passes for the domain of its sender. When one of them couldn't be checked for
+/// now, as `temporary` tells, a message that doesn't pass hasn't failed either.
+fn dmarc_verdict(output: &DmarcOutput, temporary: bool) -> &'static str {
+    let results = [output.dkim_result(), output.spf_result()];
+    if results.contains(&&DmarcResult::Pass) {
+        return "pass";
+    }
+    if let Some(result) = results.iter().find(|result| {
+        matches!(
+            result,
+            DmarcResult::TempError(_) | DmarcResult::PermError(_)
+        )
+    }) {
+        return format_dmarc_result(result);
+    }
+    match output.dmarc_record() {
+        Some(_) if temporary => "temperror",
+        Some(_) => "fail",
+        None => "none",
+    }
+}
+
+/// Tells whether a DMARC record asks for the messages that fail to be refused,
+/// for the domain and its subdomains alike, as it may be the record of either,
+/// and for all of them.
+fn asks_rejection(record: &Dmarc) -> bool {
+    record.p == Policy::Reject && record.sp == Policy::Reject && record.pct == 100 && !record.t
 }
 
 fn format_spf_result(result: SpfResult) -> &'static str {
@@ -189,9 +254,78 @@ fn format_dmarc_result(result: &DmarcResult) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::{
+        net::{IpAddr, Ipv4Addr},
+        sync::Arc,
+    };
+
+    use mail_auth::common::parse::TxtRecordParser;
 
     use super::*;
+
+    fn record(text: &str) -> Arc<Dmarc> {
+        Arc::new(Dmarc::parse(text.as_bytes()).unwrap())
+    }
+
+    #[test]
+    fn test_header_token() {
+        assert_eq!(header_token("ana+x@example.com"), "ana+x@example.com");
+        assert_eq!(
+            header_token("a;dkim=pass;\r\n\tdmarc=pass (p) \"@evil.example"),
+            "adkimpassdmarcpassp@evil.example"
+        );
+    }
+
+    #[test]
+    fn test_dmarc_verdict() {
+        let failed = || DmarcResult::Fail(mail_auth::Error::NotAligned);
+        let output = DmarcOutput::default;
+        let record = record("v=DMARC1; p=reject");
+
+        // Either check is enough to pass
+        for (dkim, spf) in [
+            (DmarcResult::Pass, failed()),
+            (failed(), DmarcResult::Pass),
+            (DmarcResult::Pass, DmarcResult::None),
+        ] {
+            let output = output()
+                .with_dkim_result(dkim)
+                .with_spf_result(spf)
+                .with_record(record.clone());
+            assert_eq!(dmarc_verdict(&output, true), "pass");
+        }
+
+        // Nothing that passes is a failure, once the domain has a record
+        assert_eq!(dmarc_verdict(&output(), false), "none");
+        let unproven = output().with_record(record.clone());
+        assert_eq!(dmarc_verdict(&unproven, false), "fail");
+        let unaligned = unproven.clone().with_spf_result(failed());
+        assert_eq!(dmarc_verdict(&unaligned, false), "fail");
+
+        // What couldn't be checked for now has not failed
+        assert_eq!(dmarc_verdict(&unproven, true), "temperror");
+        let timeout = DmarcResult::TempError(mail_auth::Error::DnsError("timeout".to_string()));
+        let unknown = output()
+            .with_dkim_result(timeout.clone())
+            .with_spf_result(timeout);
+        assert_eq!(dmarc_verdict(&unknown, false), "temperror");
+    }
+
+    #[test]
+    fn test_asks_rejection() {
+        for (text, expected) in [
+            ("v=DMARC1; p=reject", true),
+            ("v=DMARC1; p=reject; sp=reject; pct=100", true),
+            ("v=DMARC1; p=quarantine", false),
+            ("v=DMARC1; p=none", false),
+            ("v=DMARC1; p=reject; sp=none", false),
+            ("v=DMARC1; p=none; sp=reject", false),
+            ("v=DMARC1; p=reject; pct=10", false),
+            ("v=DMARC1; p=reject; t=y", false),
+        ] {
+            assert_eq!(asks_rejection(&record(text)), expected, "{text}");
+        }
+    }
 
     #[test]
     fn test_format_spf_result() {
@@ -263,7 +397,7 @@ mod tests {
 
         transformer.transform(&mut message).await;
 
-        assert_eq!(message.raw(), original_body);
+        assert_eq!(message.raw_text(), original_body);
     }
 
     #[tokio::test]
@@ -300,7 +434,7 @@ mod tests {
         message.rebuild();
 
         assert!(message
-            .raw()
+            .raw_text()
             .starts_with("Authentication-Results: mail.test.local;"));
     }
 
@@ -318,7 +452,7 @@ mod tests {
         transformer.transform(&mut message).await;
         message.rebuild();
 
-        assert!(message.raw().contains("spf="));
+        assert!(message.raw_text().contains("spf="));
     }
 
     #[tokio::test]
@@ -332,7 +466,7 @@ mod tests {
         transformer.transform(&mut message).await;
         message.rebuild();
 
-        assert!(message.raw().contains(original_body));
+        assert!(message.raw_text().contains(original_body));
     }
 
     #[tokio::test]
@@ -348,7 +482,7 @@ mod tests {
         transformer.transform(&mut message).await;
         message.rebuild();
 
-        assert!(message.raw().starts_with("Authentication-Results:"));
+        assert!(message.raw_text().starts_with("Authentication-Results:"));
     }
 
     #[tokio::test]
@@ -362,10 +496,10 @@ mod tests {
         transformer.transform(&mut message).await;
         message.rebuild();
 
-        assert!(message.raw().starts_with("Authentication-Results:"));
-        assert!(message.raw().contains("spf="));
-        assert!(message.raw().contains("dkim="));
-        assert!(message.raw().ends_with("Just plain text"));
+        assert!(message.raw_text().starts_with("Authentication-Results:"));
+        assert!(message.raw_text().contains("spf="));
+        assert!(message.raw_text().contains("dkim="));
+        assert!(message.raw_text().ends_with("Just plain text"));
     }
 
     #[tokio::test]
@@ -382,7 +516,7 @@ mod tests {
         transformer.transform(&mut message).await;
         message.rebuild();
 
-        assert!(message.raw().contains("custom.authserv.example.org"));
+        assert!(message.raw_text().contains("custom.authserv.example.org"));
     }
 
     #[tokio::test]
@@ -398,11 +532,11 @@ mod tests {
         message.rebuild();
 
         assert!(message
-            .raw()
+            .raw_text()
             .starts_with("Authentication-Results: mx.local;"));
-        assert!(message.raw().contains("spf="));
-        assert!(message.raw().contains("dkim="));
-        assert!(message.raw().contains("dmarc="));
+        assert!(message.raw_text().contains("spf="));
+        assert!(message.raw_text().contains("dkim="));
+        assert!(message.raw_text().contains("dmarc="));
     }
 
     #[tokio::test]
@@ -419,6 +553,6 @@ mod tests {
         transformer.transform(&mut message).await;
         message.rebuild();
 
-        assert!(message.raw().starts_with("Authentication-Results:"));
+        assert!(message.raw_text().starts_with("Authentication-Results:"));
     }
 }

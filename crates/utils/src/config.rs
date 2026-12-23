@@ -41,6 +41,25 @@ pub struct SmtpConfig {
     #[serde(default)]
     pub auth_required: bool,
 
+    /// Whether only the emails for the users of the credentials file are
+    /// taken in, refusing any other recipient.
+    #[serde(default)]
+    pub users_only: bool,
+
+    /// Largest email taken in, in bytes.
+    #[serde(default = "default_max_size")]
+    pub max_size: usize,
+
+    /// Addresses of the proxies in front of the server, which tell the
+    /// address of the client with the PROXY protocol.
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
+
+    /// Users who receive the emails of other addresses, by address, such
+    /// as the ones of `postmaster@example.com`.
+    #[serde(default)]
+    pub aliases: HashMap<String, String>,
+
     #[serde(default)]
     pub tls: TlsConfig,
 
@@ -168,6 +187,10 @@ pub struct RoutingRuleConfig {
     /// Whether authentication is required for recipients matching this rule.
     /// Overrides the global `smtp.auth_required` setting when present.
     pub auth_required: Option<bool>,
+
+    /// Whether only the users among the recipients matching this rule are
+    /// taken in. Overrides the global `smtp.users_only` setting when present.
+    pub users_only: Option<bool>,
 }
 
 /// Configuration for a message transformer.
@@ -189,6 +212,11 @@ pub enum TransformerConfig {
         /// Defaults to the global `hostname` if not specified.
         #[serde(default)]
         authserv_id: String,
+
+        /// Whether an email that fails DMARC is refused when the domain of
+        /// its sender asks for that.
+        #[serde(default)]
+        reject: bool,
     },
 }
 
@@ -357,6 +385,10 @@ fn default_hostname() -> String {
 
 fn default_port() -> u16 {
     2525
+}
+
+fn default_max_size() -> usize {
+    35 * 1024 * 1024
 }
 
 fn default_hold() -> u64 {
@@ -596,6 +628,41 @@ handler = "local"
     }
 
     #[test]
+    fn test_parse_receiving_options() {
+        let toml = r#"
+[smtp]
+users_only = true
+max_size = 1000
+trusted_proxies = ["10.0.0.1"]
+
+[smtp.aliases]
+"postmaster@example.com" = "ana@example.com"
+
+[[smtp.routing.transformers]]
+type = "email_auth"
+reject = true
+
+[[smtp.routing.rules]]
+domain = "lists.example.com"
+handler = "local"
+users_only = false
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert!(config.smtp.users_only);
+        assert_eq!(config.smtp.max_size, 1000);
+        assert_eq!(config.smtp.trusted_proxies, ["10.0.0.1"]);
+        assert_eq!(
+            config.smtp.aliases["postmaster@example.com"],
+            "ana@example.com"
+        );
+        assert!(matches!(
+            config.smtp.routing.transformers[0],
+            TransformerConfig::EmailAuth { reject: true, .. }
+        ));
+        assert_eq!(config.smtp.routing.rules[0].users_only, Some(false));
+    }
+
+    #[test]
     fn test_parse_defaults() {
         let toml = r#"
 [smtp]
@@ -603,6 +670,10 @@ handler = "local"
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.smtp.host, "127.0.0.1");
         assert_eq!(config.smtp.port, 2525);
+        assert!(!config.smtp.users_only);
+        assert_eq!(config.smtp.max_size, 36_700_160);
+        assert!(config.smtp.trusted_proxies.is_empty());
+        assert!(config.smtp.aliases.is_empty());
         assert_eq!(config.smtp.tls.cert, "certs/server.cert.pem");
         assert_eq!(config.smtp.tls.key, "certs/server.key.pem");
         assert_eq!(config.smtp.auth.credentials_file, "passwords/example.txt");
@@ -832,8 +903,12 @@ authserv_id = "mx.example.com"
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.smtp.routing.transformers.len(), 1);
         match &config.smtp.routing.transformers[0] {
-            TransformerConfig::EmailAuth { authserv_id } => {
+            TransformerConfig::EmailAuth {
+                authserv_id,
+                reject,
+            } => {
                 assert_eq!(authserv_id, "mx.example.com");
+                assert!(!reject);
             }
             _ => panic!("Expected EmailAuth transformer"),
         }
