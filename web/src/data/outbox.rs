@@ -1,11 +1,11 @@
 //! The outbox, where the emails written in the interface are held for a few
 //! seconds, so that they can be undone, before they are released.
 //!
-//! An email is `held` when sent, then `undone`, or claimed as `releasing`
-//! for a while and finally `sent`. Its state only moves through these
-//! methods, so that two releases never take the same email, and an email
-//! whose release stopped halfway, as when the server stopped, is claimed
-//! again once that while is over.
+//! An email is `held` when sent, then taken back, or claimed as `releasing`
+//! for a while until it leaves, and nothing of it stays here after. Its
+//! state only moves through these methods, so that two releases never take
+//! the same email, and an email whose release stopped halfway, as when the
+//! server stopped, is claimed again once that while is over.
 
 use mailsis_utils::{text_column, Database};
 use sqlx::Row;
@@ -15,14 +15,8 @@ use super::DataResult;
 /// An email held, waiting for its hold to end.
 const HELD: &str = "held";
 
-/// An email taken back by the user before it left.
-const UNDONE: &str = "undone";
-
 /// An email claimed by a release, which is on its way.
 const RELEASING: &str = "releasing";
-
-/// An email that left the outbox.
-const SENT: &str = "sent";
 
 /// An email of the outbox, with who it goes to and the uploaded files it
 /// carries, which wait until it leaves.
@@ -32,6 +26,8 @@ pub struct HeldEmail {
     pub account: String,
     pub recipients: Vec<String>,
     pub uploads: Vec<String>,
+    /// Whether it was sent over HTTPS.
+    pub secure: bool,
 }
 
 /// The emails held before they leave.
@@ -48,13 +44,14 @@ impl Outbox {
     /// Holds an email until `send_at`, in milliseconds since the epoch.
     pub async fn hold(&self, email: &HeldEmail, send_at: i64, created: i64) -> DataResult<()> {
         sqlx::query(&self.database.sql(
-            "INSERT INTO outbox (id, account, recipients, uploads, send_at, state, created) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO outbox (id, account, recipients, uploads, secure, send_at, state, \
+             created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         ))
         .bind(&email.id)
         .bind(&email.account)
         .bind(serde_json::to_string(&email.recipients).unwrap_or_default())
         .bind(serde_json::to_string(&email.uploads).unwrap_or_default())
+        .bind(email.secure as i64)
         .bind(send_at)
         .bind(HELD)
         .bind(created)
@@ -68,9 +65,8 @@ impl Outbox {
         Ok(sqlx::query(
             &self
                 .database
-                .sql("UPDATE outbox SET state = ? WHERE id = ? AND account = ? AND state = ?"),
+                .sql("DELETE FROM outbox WHERE id = ? AND account = ? AND state = ?"),
         )
-        .bind(UNDONE)
         .bind(id)
         .bind(account)
         .bind(HELD)
@@ -84,7 +80,7 @@ impl Outbox {
     /// first, with those whose release stopped halfway a while ago.
     pub async fn due(&self, now: i64, limit: i64) -> DataResult<Vec<HeldEmail>> {
         sqlx::query(&self.database.sql(
-            "SELECT id, account, recipients, uploads FROM outbox \
+            "SELECT id, account, recipients, uploads, secure FROM outbox \
              WHERE state IN (?, ?) AND send_at <= ? ORDER BY send_at LIMIT ?",
         ))
         .bind(HELD)
@@ -101,6 +97,7 @@ impl Outbox {
                 recipients: serde_json::from_str(&text_column(row, "recipients")?)
                     .unwrap_or_default(),
                 uploads: serde_json::from_str(&text_column(row, "uploads")?).unwrap_or_default(),
+                secure: row.try_get::<i64, _>("secure")? != 0,
             })
         })
         .collect()
@@ -126,17 +123,12 @@ impl Outbox {
             > 0)
     }
 
-    /// Marks an email as sent, once it left.
+    /// Lets go of an email, once it left.
     pub async fn sent(&self, id: &str) -> DataResult<()> {
-        sqlx::query(
-            &self
-                .database
-                .sql("UPDATE outbox SET state = ? WHERE id = ?"),
-        )
-        .bind(SENT)
-        .bind(id)
-        .execute(self.database.pool())
-        .await?;
+        sqlx::query(&self.database.sql("DELETE FROM outbox WHERE id = ?"))
+            .bind(id)
+            .execute(self.database.pool())
+            .await?;
         Ok(())
     }
 }
@@ -155,7 +147,18 @@ mod tests {
                 "ravi@example.com".to_string(),
             ],
             uploads: vec!["notes".to_string()],
+            secure: true,
         }
+    }
+
+    /// Returns how many emails the outbox keeps, in whatever state.
+    async fn rows(database: &Database) -> i64 {
+        sqlx::query("SELECT COUNT(*) FROM outbox")
+            .fetch_one(database.pool())
+            .await
+            .unwrap()
+            .try_get(0)
+            .unwrap()
     }
 
     #[tokio::test]
@@ -175,7 +178,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_undo() {
-        let (data, _, _temp_dir) = test_data().await;
+        let (data, database, _temp_dir) = test_data().await;
         data.outbox.hold(&email("a"), 100, 0).await.unwrap();
 
         // Only the account that sent it takes it back, and once
@@ -183,6 +186,7 @@ mod tests {
         assert!(data.outbox.undo("nora@example.com", "a").await.unwrap());
         assert!(!data.outbox.undo("nora@example.com", "a").await.unwrap());
         assert!(data.outbox.due(100, 10).await.unwrap().is_empty());
+        assert_eq!(rows(&database).await, 0);
     }
 
     #[tokio::test]
@@ -206,7 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_sent() {
-        let (data, _, _temp_dir) = test_data().await;
+        let (data, database, _temp_dir) = test_data().await;
         data.outbox.hold(&email("a"), 100, 0).await.unwrap();
         data.outbox.claim("a", 100, 1000).await.unwrap();
 
@@ -214,5 +218,6 @@ mod tests {
         data.outbox.sent("a").await.unwrap();
         assert!(data.outbox.due(i64::MAX, 10).await.unwrap().is_empty());
         assert!(!data.outbox.claim("a", i64::MAX, i64::MAX).await.unwrap());
+        assert_eq!(rows(&database).await, 0);
     }
 }

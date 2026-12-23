@@ -9,7 +9,7 @@ use chrono::Utc;
 use serde_json::{json, Value};
 
 use crate::{
-    actions::session::Session,
+    actions::session::{Secure, Session},
     app::{ApiError, SharedState},
     services::send::{self, Outgoing},
 };
@@ -19,10 +19,11 @@ use crate::{
 /// that it can be undone until then whatever the clock of the browser.
 pub async fn send(
     State(state): State<SharedState>,
+    Secure(secure): Secure,
     session: Session,
     Json(outgoing): Json<Outgoing>,
 ) -> Result<Json<Value>, ApiError> {
-    let held = send::hold(&state, &session.address, &outgoing).await?;
+    let held = send::hold(&state, &session.address, &outgoing, secure).await?;
     let wait = (held.send_at - Utc::now().timestamp_millis()).max(0);
     Ok(Json(
         json!({ "id": held.id, "send_at": held.send_at, "wait": wait }),

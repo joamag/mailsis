@@ -9,7 +9,7 @@
 //! Only signed-in users send, and only through here, so Mailsis never
 //! becomes an open relay.
 
-use std::{error::Error, path::Path, time::Duration};
+use std::{collections::HashSet, error::Error, path::Path, time::Duration};
 
 use chrono::Utc;
 use mail_auth::{
@@ -32,7 +32,7 @@ use crate::{
     app::{ApiError, SharedState},
     data::{DeliveryState, HeldEmail, Outcome},
     services::{
-        auth::profile_name,
+        auth::{digest, profile_name},
         uploads::{read_upload, remove_upload, ACCOUNT_UPLOADS},
         view::{content_type, parse},
     },
@@ -218,12 +218,14 @@ pub struct Held {
     pub send_at: i64,
 }
 
-/// Sends an email of `account`: builds it and holds it for a few seconds,
-/// telling when it leaves, so that it can be undone until then.
+/// Sends an email of `account`, asked for over HTTPS when `secure`: builds
+/// it and holds it for a few seconds, telling when it leaves, so that it
+/// can be undone until then.
 pub async fn hold(
     state: &SharedState,
     account: &str,
     outgoing: &Outgoing,
+    secure: bool,
 ) -> Result<Held, ApiError> {
     let parse_all = |list: &[String]| {
         list.iter()
@@ -337,29 +339,40 @@ pub async fn hold(
             .await
             .map_err(|error| ApiError::Internal(error.to_string()))?;
     }
-    tokio::fs::write(&path, &raw)
-        .await
-        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    if let Err(failure) = tokio::fs::write(&path, &raw).await {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(ApiError::Internal(failure.to_string()));
+    }
 
-    let recipients: Vec<&String> = to
+    // Reach each address once, however many times it is written
+    let mut reached = HashSet::new();
+    let recipients: Vec<String> = to
         .iter()
         .chain(&cc)
         .chain(&bcc)
-        .map(|(_, address)| address)
+        .map(|(_, address)| address.clone())
+        .filter(|address| reached.insert(address.clone()))
         .collect();
+    let count = recipients.len();
     let now = Utc::now().timestamp_millis();
     let send_at = now + state.sending.hold;
     let held = HeldEmail {
         id: id.clone(),
         account: account.clone(),
-        recipients: recipients
-            .iter()
-            .map(|recipient| recipient.to_string())
-            .collect(),
+        recipients,
         uploads: uploads.into_iter().map(|upload| upload.id).collect(),
+        secure,
     };
-    state.data.outbox.hold(&held, send_at, now).await?;
-    info!(account = %account, id = %id, recipients = recipients.len(), "Email held");
+    if let Err(failure) = state.data.outbox.hold(&held, send_at, now).await {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(failure.into());
+    }
+
+    // Let go of the draft that became this email, which is on its way now
+    if let Err(failure) = state.data.drafts.delete(&account).await {
+        warn!(account = %account, error = %failure, "Failed to remove a draft");
+    }
+    info!(account = %account, id = %id, recipients = count, "Email held");
     Ok(Held { id, send_at })
 }
 
@@ -418,6 +431,7 @@ async fn release(state: &SharedState, held: &HeldEmail) -> Result<(), ApiError> 
         account,
         recipients,
         uploads,
+        secure,
     } = held;
     let path = state.root.join(OUTBOX).join(format!("{id}.eml"));
     let raw = tokio::fs::read_to_string(&path)
@@ -428,11 +442,8 @@ async fn release(state: &SharedState, held: &HeldEmail) -> Result<(), ApiError> 
         None => raw,
     };
 
-    // Index the copy in Sent first, so that the watcher doesn't take it for new mail
-    state
-        .mailbox
-        .index_raw(account, id, &raw, Folder::Sent, true)
-        .await?;
+    // Index the copy in Sent once it is stored, so that it ends there even
+    // when a sync took it for new mail in between
     let copy = EmailMessage::with_id(
         id.to_string(),
         account.to_string(),
@@ -446,6 +457,10 @@ async fn release(state: &SharedState, held: &HeldEmail) -> Result<(), ApiError> 
         .store(&copy)
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?;
+    state
+        .mailbox
+        .index_raw(account, id, &raw, Folder::Sent, true)
+        .await?;
 
     let done: Vec<String> = state
         .data
@@ -462,11 +477,19 @@ async fn release(state: &SharedState, held: &HeldEmail) -> Result<(), ApiError> 
             continue;
         }
         if state.sending.is_local(recipient) {
-            let mut message = EmailMessage::from_raw(account, recipient, &raw);
+            // Name the copy after the email and its recipient, so that a
+            // release that runs again replaces it rather than add another
+            let mut message = EmailMessage::with_id(
+                digest(&format!("{id}:{recipient}")),
+                account.to_string(),
+                recipient.to_string(),
+                String::new(),
+                raw.clone(),
+            );
             message.received = Some(format!(
                 "from web by {} (Mailsis web) with {}; {}",
                 state.sending.hostname,
-                if state.secure { "HTTPS" } else { "HTTP" },
+                if *secure { "HTTPS" } else { "HTTP" },
                 Utc::now().to_rfc2822()
             ));
             let routed = state.sending.router.route(&mut message).await;
@@ -679,10 +702,21 @@ mod tests {
         assert_eq!(parse_recipient(&format!("{}@x.com", "a".repeat(260))), None);
     }
 
+    /// Makes the database refuse new rows of `table`.
+    async fn refuse(app: &TestApp, table: &str) {
+        sqlx::query(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON {table} \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        ))
+        .execute(app.state.mailbox.database().pool())
+        .await
+        .unwrap();
+    }
+
     /// Holds an email of Nora, as the browser would send it.
     async fn held(app: &TestApp, outgoing: Value) -> Held {
         let outgoing: Outgoing = serde_json::from_value(outgoing).unwrap();
-        hold(&app.state, "nora@example.com", &outgoing)
+        hold(&app.state, "nora@example.com", &outgoing, false)
             .await
             .unwrap()
     }
@@ -734,7 +768,7 @@ mod tests {
             ),
         ] {
             let outgoing: Outgoing = serde_json::from_value(outgoing).unwrap();
-            match hold(&app.state, "nora@example.com", &outgoing).await {
+            match hold(&app.state, "nora@example.com", &outgoing, false).await {
                 Err(ApiError::BadRequest(found)) => assert_eq!(found, code),
                 other => panic!("{other:?}"),
             }
@@ -756,9 +790,76 @@ mod tests {
         let outgoing: Outgoing =
             serde_json::from_value(json!({ "to": ["a@b.c"], "uploads": ["huge"] })).unwrap();
         assert!(matches!(
-            hold(&app.state, "nora@example.com", &outgoing).await,
+            hold(&app.state, "nora@example.com", &outgoing, false).await,
             Err(ApiError::BadRequest("size"))
         ));
+    }
+
+    #[tokio::test]
+    async fn test_hold_repeated() {
+        let app = TestApp::new().await;
+        held(
+            &app,
+            json!({
+                "to": ["Ravi <Ravi@example.com>", "tomas@northpier.example"],
+                "cc": ["ravi@example.com"],
+                "bcc": ["Tomas@NorthPier.example", "sofia@marchetti.example"],
+            }),
+        )
+        .await;
+
+        // An address is reached once, however many times it is written
+        let due = app.state.data.outbox.due(i64::MAX, 10).await.unwrap();
+        assert_eq!(
+            due[0].recipients,
+            vec![
+                "ravi@example.com",
+                "tomas@northpier.example",
+                "sofia@marchetti.example"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_hold_draft() {
+        let app = TestApp::new().await;
+        let drafts = &app.state.data.drafts;
+        drafts.save("nora@example.com", "{}", 1).await.unwrap();
+        drafts.save("ravi@example.com", "{}", 1).await.unwrap();
+        held(&app, json!({ "to": ["a@b.c"], "body": "Hi" })).await;
+
+        // The draft became the email, and those of the others stay
+        assert_eq!(drafts.find("nora@example.com").await.unwrap(), None);
+        assert!(drafts.find("ravi@example.com").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn test_hold_refused() {
+        let app = TestApp::new().await;
+        app.state
+            .data
+            .drafts
+            .save("nora@example.com", "{}", 1)
+            .await
+            .unwrap();
+        refuse(&app, "outbox").await;
+        let outgoing: Outgoing =
+            serde_json::from_value(json!({ "to": ["a@b.c"], "body": "Hi" })).unwrap();
+        assert!(hold(&app.state, "nora@example.com", &outgoing, false)
+            .await
+            .is_err());
+
+        // Nothing of an email that couldn't be held stays, but its draft
+        let files = std::fs::read_dir(app.state.root.join(OUTBOX)).unwrap();
+        assert_eq!(files.count(), 0);
+        assert!(app
+            .state
+            .data
+            .drafts
+            .find("nora@example.com")
+            .await
+            .unwrap()
+            .is_some());
     }
 
     #[tokio::test]
@@ -921,6 +1022,14 @@ mod tests {
         .id;
         let path = app.state.root.join(OUTBOX).join(format!("{id}.eml"));
         let raw = std::fs::read_to_string(&path).unwrap();
+        let email = app
+            .state
+            .data
+            .outbox
+            .due(i64::MAX, 1)
+            .await
+            .unwrap()
+            .remove(0);
 
         // The files wait until the email leaves
         assert!(read_upload(&app.state, &upload.id).await.is_ok());
@@ -930,10 +1039,7 @@ mod tests {
         // A release that stopped halfway runs again once its lease ends,
         // and leaves out the recipients that the email already reached
         std::fs::write(&path, &raw).unwrap();
-        sqlx::query("UPDATE outbox SET state = 'releasing', send_at = 0")
-            .execute(app.state.mailbox.database().pool())
-            .await
-            .unwrap();
+        app.state.data.outbox.hold(&email, 0, 0).await.unwrap();
         assert_eq!(release_due(&app.state).await.unwrap(), 1);
         app.state.mailbox.sync("ravi@example.com").await.unwrap();
         assert_eq!(
@@ -952,6 +1058,74 @@ mod tests {
             .unwrap();
         assert_eq!(deliveries.len(), 2);
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_release_due_unrecorded() {
+        let app = TestApp::new().await;
+        held(&app, json!({ "to": ["ravi@example.com"], "body": "Hi" })).await;
+        refuse(&app, "deliveries").await;
+        assert!(release_due(&app.state).await.is_err());
+
+        // A copy that was stored but not recorded is replaced by the next release
+        for sql in ["DROP TRIGGER refuse", "UPDATE outbox SET send_at = 0"] {
+            sqlx::query(sql)
+                .execute(app.state.mailbox.database().pool())
+                .await
+                .unwrap();
+        }
+        assert_eq!(release_due(&app.state).await.unwrap(), 1);
+        app.state.mailbox.sync("ravi@example.com").await.unwrap();
+        let inbox = app
+            .state
+            .mailbox
+            .entries("ravi@example.com", Folder::Inbox)
+            .await
+            .unwrap();
+        assert_eq!(inbox.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_release_due_while_syncing() {
+        let app = TestApp::new().await;
+        app.store("nora@example.com", "other", "Subject: Other\r\n\r\nHi")
+            .await;
+        let upload = store(
+            &app.state,
+            "nora@example.com",
+            "photo.png",
+            None,
+            &vec![7; 4 * 1024 * 1024],
+        )
+        .await
+        .unwrap();
+        let id = held(
+            &app,
+            json!({ "to": ["a@b.c"], "body": "Hi", "uploads": [upload.id] }),
+        )
+        .await
+        .id;
+
+        // The copy ends in Sent even when syncs run while it is stored
+        let state = app.state.clone();
+        let syncs = tokio::spawn(async move {
+            loop {
+                state.mailbox.sync("nora@example.com").await.unwrap();
+                sleep(Duration::from_millis(1)).await;
+            }
+        });
+        release_due(&app.state).await.unwrap();
+        syncs.abort();
+        app.state.mailbox.sync("nora@example.com").await.unwrap();
+        let entry = app
+            .state
+            .mailbox
+            .entry("nora@example.com", &id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.folder, Folder::Sent);
+        assert!(entry.seen);
     }
 
     #[tokio::test]

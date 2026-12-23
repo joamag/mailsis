@@ -634,8 +634,9 @@ impl<S: StorageEngine> Mailbox<S> {
     /// Indexes an email of `account` from its raw content, as `id` in
     /// `folder`, replacing the entry it may already have.
     ///
-    /// Indexing an email before its file is stored keeps a sync that runs
-    /// meanwhile from taking it for a new email of the inbox.
+    /// Index an email of one's own once its file is stored, as a sync drops
+    /// an entry without a file, while one that took the file for a new email
+    /// of the inbox is put right by this.
     pub async fn index_raw(
         &self,
         account: &str,

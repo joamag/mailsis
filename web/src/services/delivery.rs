@@ -1145,7 +1145,7 @@ pub mod tests {
             json!({ "to": ["Tomás Reis <tomas@northpier.example>"], "subject": "Hi", "body": "Hello" }),
         )
         .unwrap();
-        hold(&app.state, "nora@example.com", &outgoing)
+        hold(&app.state, "nora@example.com", &outgoing, false)
             .await
             .unwrap();
         release_due(&app.state).await.unwrap();
@@ -1224,7 +1224,7 @@ pub mod tests {
         for to in [json!(crowd), json!(["tomas@northpier.example"])] {
             let outgoing: Outgoing =
                 serde_json::from_value(json!({ "to": to, "body": "Hello" })).unwrap();
-            hold(&app.state, "nora@example.com", &outgoing)
+            hold(&app.state, "nora@example.com", &outgoing, false)
                 .await
                 .unwrap();
             release_due(&app.state).await.unwrap();
