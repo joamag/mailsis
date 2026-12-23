@@ -126,6 +126,8 @@ impl MessageView {
                 end -= 1;
             }
             text.truncate(end);
+            // Give back the memory of the rest, as long as the email itself
+            text.shrink_to_fit();
         }
         let html =
             message.html_body_count() > 0 && message.html_bodies().any(|part| part.is_text_html());
@@ -496,6 +498,7 @@ mod tests {
         let view = build(&raw);
         assert!(view.text.len() <= TEXT_LENGTH);
         assert!(view.text.len() > TEXT_LENGTH - 4);
+        assert!(view.text.capacity() < TEXT_LENGTH + 1024);
     }
 
     #[test]
