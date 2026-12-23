@@ -1,13 +1,13 @@
 use std::{
-    collections::HashSet, error::Error, mem::take, net::IpAddr, path::PathBuf, str::FromStr,
-    sync::Arc,
+    collections::HashSet, error::Error, io, mem::take, net::IpAddr, path::PathBuf, str::FromStr,
+    sync::Arc, time::Duration,
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Utc;
 use mailsis_utils::{
-    build_router, get_crate_root, load_config, load_tls_server_config, AuthEngine, IncomingMessage,
-    MemoryAuthEngine, MessageRouter,
+    build_router, get_crate_root, load_config, load_tls_server_config, AuthEngine, HandlerError,
+    IncomingMessage, MemoryAuthEngine, MessageRouter, Throttle, ADDRESS_FAILURES, CLIENT_FAILURES,
 };
 use tokio::{
     io::{
@@ -15,10 +15,33 @@ use tokio::{
         BufReader, ReadHalf, WriteHalf,
     },
     net::{TcpListener, TcpStream},
-    sync::mpsc,
+    sync::Semaphore,
+    time::timeout,
 };
 use tokio_rustls::{TlsAcceptor, TlsStream};
 use tracing::{debug, error, info, warn};
+
+/// Time a client has to send each command, and each part of a message, as
+/// in RFC 5321.
+const COMMAND_TIME: Duration = Duration::from_secs(5 * 60);
+
+/// Time a whole session may take.
+const SESSION_TIME: Duration = Duration::from_secs(60 * 60);
+
+/// Most sessions open at once.
+const SESSIONS: usize = 100;
+
+/// Longest line of a command, in bytes.
+const LINE_LENGTH: u64 = 4096;
+
+/// Longest part of a message read at once, in bytes.
+const CHUNK_LENGTH: u64 = 64 * 1024;
+
+/// Most recipients of a message, the fewest that RFC 5321 allows.
+const RECIPIENTS: usize = 100;
+
+/// Reply to a message larger than the limit.
+const TOO_LARGE: &str = "Message exceeds the maximum size";
 
 /// Represents a single SMTP session, created for each incoming connection.
 ///
@@ -38,6 +61,9 @@ struct SMTPSession<A: AuthEngine> {
     helo_domain: Option<String>,
     hostname: String,
     port: Option<u16>,
+    max_size: usize,
+    proxied: bool,
+    throttle: Arc<Throttle>,
 }
 
 impl<A: AuthEngine + Default> SMTPSession<A> {
@@ -60,6 +86,9 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             helo_domain: None,
             hostname: "localhost".to_string(),
             port: None,
+            max_size: 35 * 1024 * 1024,
+            proxied: false,
+            throttle: Arc::new(Throttle::default()),
         }
     }
 
@@ -69,7 +98,6 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         &mut self,
         reader: &mut R,
         writer: &mut W,
-        tx: &mpsc::Sender<IncomingMessage>,
         line: &mut String,
         command: &str,
         arg: Option<&str>,
@@ -78,6 +106,11 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             "EHLO" | "HELO" => {
                 self.helo_domain = arg.map(|s| s.to_string());
                 self.handle_ehlo_helo(writer).await?;
+            }
+            // Never take a password in the clear, as STARTTLS is always there
+            "AUTH" if !self.starttls => {
+                self.write_response(writer, 530, "Must issue a STARTTLS command first")
+                    .await;
             }
             "AUTH" if arg == Some("LOGIN") => {
                 self.handle_auth_login(reader, writer, line).await?;
@@ -107,10 +140,13 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
                 }
             }
             "DATA" => {
-                self.handle_data(reader, writer, tx).await?;
+                self.handle_data(reader, writer).await?;
             }
             "RSET" => {
                 self.handle_rset(writer).await?;
+            }
+            "NOOP" => {
+                self.write_response(writer, 250, "OK").await;
             }
             "QUIT" => {
                 self.handle_quit(writer).await?;
@@ -126,12 +162,15 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         &self,
         writer: &mut W,
     ) -> Result<(), Box<dyn Error>> {
-        self.write_multiple(
-            writer,
-            250,
-            &["localhost greets you", "STARTTLS", "AUTH LOGIN"],
-        )
-        .await;
+        let greeting = format!("{} greets you", self.hostname);
+        let size = format!("SIZE {}", self.max_size);
+        let last = if self.starttls {
+            "AUTH LOGIN"
+        } else {
+            "STARTTLS"
+        };
+        self.write_multiple(writer, 250, &[&greeting, &size, "8BITMIME", last])
+            .await;
         Ok(())
     }
 
@@ -143,33 +182,10 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
     ) -> Result<(), Box<dyn Error>> {
         self.write_response(writer, 334, "VXNlcm5hbWU6").await;
 
-        line.clear();
-        reader.read_line(line).await.ok();
-        let username = STANDARD.decode(line.trim()).unwrap_or_default();
-        let username = String::from_utf8_lossy(&username);
-
-        self.write_response(writer, 334, "UGFzc3dvcmQ6").await;
-
-        line.clear();
-        reader.read_line(line).await.ok();
-        let password = STANDARD.decode(line.trim()).unwrap_or_default();
-        let password = String::from_utf8_lossy(&password);
-
-        if self
-            .auth_engine
-            .authenticate(username.trim(), password.trim())
-            .is_ok()
-        {
-            info!(username = %username.trim(), "Authentication successful");
-            self.write_response(writer, 235, "Authentication successful")
-                .await;
-            self.authenticated = true;
-        } else {
-            warn!(username = %username.trim(), "Authentication failed");
-            self.write_response(writer, 535, "Authentication failed")
-                .await;
-        }
-        Ok(())
+        read_line(reader, line).await;
+        let encoded_user = line.trim().to_string();
+        self.handle_auth_with_username(reader, writer, line, &encoded_user)
+            .await
     }
 
     async fn handle_auth_with_username<
@@ -187,10 +203,25 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
 
         self.write_response(writer, 334, "UGFzc3dvcmQ6").await;
 
-        line.clear();
-        reader.read_line(line).await.ok();
+        read_line(reader, line).await;
         let password = STANDARD.decode(line.trim()).unwrap_or_default();
         let password = String::from_utf8_lossy(&password);
+
+        // Refuse to try the password after too many failures, counted by
+        // user and by client as in the web interface
+        let now = Utc::now().timestamp_millis();
+        let address_key = format!("address:{}", username.trim().to_lowercase());
+        let client_key = self.client_ip.map(|client| format!("client:{client}"));
+        let throttled = !self.throttle.allowed(&address_key, ADDRESS_FAILURES, now)
+            || client_key
+                .as_ref()
+                .is_some_and(|key| !self.throttle.allowed(key, CLIENT_FAILURES, now));
+        if throttled {
+            warn!(username = %username.trim(), "Authentication throttled");
+            self.write_response(writer, 454, "Too many failures, try again later")
+                .await;
+            return Ok(());
+        }
 
         if self
             .auth_engine
@@ -198,11 +229,16 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             .is_ok()
         {
             info!(username = %username.trim(), "Authentication successful");
+            self.throttle.clear(&address_key);
             self.write_response(writer, 235, "Authentication successful")
                 .await;
             self.authenticated = true;
         } else {
             warn!(username = %username.trim(), "Authentication failed");
+            self.throttle.fail(&address_key, now);
+            if let Some(key) = &client_key {
+                self.throttle.fail(key, now);
+            }
             self.write_response(writer, 535, "Authentication failed")
                 .await;
         }
@@ -222,16 +258,24 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             return Ok(());
         }
 
-        // SMTP is case-insensitive, check prefix without allocation
-        if value.len() >= 5 && value[..5].eq_ignore_ascii_case("FROM:") {
-            // Sanitize the from address, removing the prefix and suffix <>
-            let original_rest = &value[5..];
-            self.from = original_rest
-                .trim()
-                .strip_prefix("<")
-                .and_then(|s| s.strip_suffix(">"))
-                .unwrap_or(original_rest.trim())
-                .to_string();
+        if let Some((from, parameters)) = parse_path(value, "FROM:") {
+            for parameter in parameters.split_whitespace() {
+                let (name, value) = parameter.split_once('=').unwrap_or((parameter, ""));
+                match name.to_uppercase().as_str() {
+                    "SIZE" if value.parse().is_ok_and(|size: usize| size > self.max_size) => {
+                        warn!(from = %from, size = %value, "MAIL FROM rejected: too large");
+                        self.write_response(writer, 552, TOO_LARGE).await;
+                        return Ok(());
+                    }
+                    "SIZE" | "BODY" | "AUTH" => {}
+                    _ => {
+                        self.write_response(writer, 555, "Unsupported parameter")
+                            .await;
+                        return Ok(());
+                    }
+                }
+            }
+            self.from = from.to_string();
             info!(from = %self.from, "MAIL FROM accepted");
             self.write_response(writer, 250, "OK").await;
         } else {
@@ -246,15 +290,20 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         writer: &mut W,
         value: &str,
     ) -> Result<(), Box<dyn Error>> {
-        // SMTP is case-insensitive, check prefix without allocation
-        if value.len() >= 3 && value[..3].eq_ignore_ascii_case("TO:") {
-            let original_rest = &value[3..];
-            let rcpt = original_rest
-                .trim()
-                .strip_prefix("<")
-                .and_then(|s| s.strip_suffix(">"))
-                .unwrap_or(original_rest.trim())
-                .to_string();
+        if let Some((rcpt, parameters)) =
+            parse_path(value, "TO:").filter(|(rcpt, _)| !rcpt.is_empty())
+        {
+            if !parameters.is_empty() {
+                self.write_response(writer, 555, "Unsupported parameter")
+                    .await;
+                return Ok(());
+            }
+            if self.rcpts.len() >= RECIPIENTS {
+                self.write_response(writer, 452, "Too many recipients")
+                    .await;
+                return Ok(());
+            }
+            let rcpt = self.router.resolve_recipient(rcpt);
 
             // Check per-rule auth requirement for this recipient,
             // falling back to the global auth_required setting
@@ -289,7 +338,6 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         &mut self,
         reader: &mut R,
         writer: &mut W,
-        tx: &mpsc::Sender<IncomingMessage>,
     ) -> Result<(), Box<dyn Error>> {
         if !self.authenticated && self.auth_required {
             self.write_response(writer, 530, "Authentication required")
@@ -305,62 +353,121 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         self.write_response(writer, 354, "End data with <CR><LF>.<CR><LF>")
             .await;
 
-        let mut buffer = [0u8; 8192];
-        let mut buffer_data = Vec::<u8>::with_capacity(64 * 1024); // Pre-allocate 64KB for typical emails
-        let mut last_bytes = [0u8; 5];
-        let mut last_bytes_len = 0usize;
-
-        loop {
-            match reader.read(&mut buffer).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    let chunk = &buffer[..n];
-                    buffer_data.extend_from_slice(chunk);
-
-                    // Update sliding window with new bytes (fixed-size array, no allocation)
-                    for &byte in chunk {
-                        if last_bytes_len < 5 {
-                            last_bytes[last_bytes_len] = byte;
-                            last_bytes_len += 1;
-                        } else {
-                            last_bytes.rotate_left(1);
-                            last_bytes[4] = byte;
-                        }
-                    }
-
-                    // Check for termination sequence
-                    if last_bytes_len == 5 && &last_bytes == b"\r\n.\r\n" {
-                        buffer_data.truncate(buffer_data.len() - 5);
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-
-        let data = String::from_utf8_lossy(&buffer_data).into_owned();
+        let data = self.read_data(reader).await?;
         let from = take(&mut self.from);
         let rcpts = take(&mut self.rcpts);
+        let Some(data) = data else {
+            warn!(from = %from, "Message rejected: too large");
+            self.write_response(writer, 552, TOO_LARGE).await;
+            return Ok(());
+        };
 
         info!(
             from = %from,
             recipients = rcpts.len(),
-            size = buffer_data.len(),
+            size = data.len(),
             "Message received"
         );
 
-        tx.send(IncomingMessage {
+        let incoming = IncomingMessage {
             from,
             rcpts,
             raw: data,
-            client_ip: self.client_ip,
+            // Leave out the address of a user, who is no server of the
+            // domain they write from and would fail its checks
+            client_ip: self.client_ip.filter(|_| !self.authenticated),
             helo_domain: self.helo_domain.clone(),
             received: Some(self.received_header()),
-        })
-        .await?;
-        self.write_response(writer, 250, "Message accepted").await;
+        };
+        let (code, reply) = self.route(&incoming).await;
+        self.write_response(writer, code, &reply).await;
 
         Ok(())
+    }
+
+    /// Reads a message up to the line with a single dot that ends it, taking
+    /// off the dot added to the lines that start with one (RFC 5321).
+    ///
+    /// Only a dot between two `CRLF` ends the message, as taking less for its
+    /// end would let one message smuggle others in.
+    ///
+    /// Returns nothing for a message larger than the limit, which is read to
+    /// its end but not kept, and an error when the client is gone or takes too
+    /// long before the end, as the part received is not the message.
+    async fn read_data<R: AsyncRead + AsyncBufRead + Unpin>(
+        &self,
+        reader: &mut R,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let mut data = Vec::with_capacity(64 * 1024); // Pre-allocate 64KB for typical emails
+        let mut size = 0usize;
+        let mut chunk = Vec::new();
+        let mut line_start = true;
+        let mut carriage = false;
+
+        loop {
+            chunk.clear();
+            let mut limited = (&mut *reader).take(CHUNK_LENGTH);
+            timeout(COMMAND_TIME, limited.read_until(b'\n', &mut chunk)).await??;
+            if chunk.is_empty() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            if line_start && chunk == b".\r\n" {
+                break;
+            }
+
+            let content = match chunk.strip_prefix(b".") {
+                Some(content) if line_start => content,
+                _ => &chunk[..],
+            };
+            size = size.saturating_add(content.len());
+            if size <= self.max_size {
+                data.extend_from_slice(content);
+            } else {
+                data = Vec::new();
+            }
+
+            line_start = chunk.ends_with(b"\r\n") || (carriage && chunk == b"\n");
+            carriage = chunk.ends_with(b"\r");
+        }
+
+        Ok((size <= self.max_size).then_some(data))
+    }
+
+    /// Routes a message to each of its recipients, returning the SMTP reply
+    /// `(code, message)` that tells the client whether it was taken in.
+    ///
+    /// The client is asked to send the message again when it couldn't be
+    /// stored for one of them, as once accepted nobody else keeps it.
+    async fn route(&self, incoming: &IncomingMessage) -> (u16, String) {
+        let mut delivered = false;
+        let mut refused = None;
+        let mut failed = false;
+        for rcpt in &incoming.rcpts {
+            let handler = self.router.resolve(rcpt);
+            info!(
+                from = %incoming.from,
+                recipient = %rcpt,
+                handler = handler.name(),
+                "Routing email"
+            );
+            let mut message = incoming.to_email_message(rcpt);
+            match self.router.route(&mut message).await {
+                Ok(()) => delivered = true,
+                Err(HandlerError::Rejected(reason)) => {
+                    warn!(recipient = %rcpt, reason = %reason, "Email refused");
+                    refused = Some(reason);
+                }
+                Err(error) => {
+                    error!(recipient = %rcpt, error = %error, "Failed to route email");
+                    failed = true;
+                }
+            }
+        }
+        match refused {
+            _ if failed => (451, "Message not stored, try again later".to_string()),
+            Some(reason) if !delivered => (550, reason),
+            _ => (250, "Message accepted".to_string()),
+        }
     }
 
     /// Returns the value of the `Received` trace header for a message of
@@ -437,8 +544,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         reader: &mut R,
         line: &mut String,
     ) -> (String, Option<String>) {
-        line.clear();
-        reader.read_line(line).await.unwrap_or(0);
+        read_line(reader, line).await;
 
         let trimmed = line.trim_end_matches(['\r', '\n']);
         let (command, argument) = match trimmed.split_once(char::is_whitespace) {
@@ -569,33 +675,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
     );
 
     // Build the message router from config
-    let router = Arc::new(build_router(smtp, &crate_root).await.map_err(|error| {
-        error!(error = %error, "Failed to build message router");
-        error
-    })?);
+    let router = Arc::new(
+        build_router(smtp, &crate_root)
+            .await
+            .map_err(|error| {
+                error!(error = %error, "Failed to build message router");
+                error
+            })?
+            .with_users(auth_engine.users()),
+    );
 
-    let (tx, mut rx) = mpsc::channel::<IncomingMessage>(100);
-
-    // Spawn a task to handle the email routing, this is a long running
-    // task that will run until the program is terminated
-    let router_handle = router.clone();
-    tokio::spawn(async move {
-        while let Some(incoming) = rx.recv().await {
-            for rcpt in &incoming.rcpts {
-                let handler = router_handle.resolve(rcpt);
-                info!(
-                    from = %incoming.from,
-                    recipient = %rcpt,
-                    handler = handler.name(),
-                    "Routing email"
-                );
-                let mut message = incoming.to_email_message(rcpt);
-                if let Err(error) = router_handle.route(&mut message).await {
-                    error!(recipient = %rcpt, error = %error, "Failed to route email");
-                }
-            }
-        }
-    });
+    let proxies = smtp
+        .trusted_proxies
+        .iter()
+        .map(|proxy| proxy.parse().map(|address: IpAddr| address.to_canonical()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| {
+            error!(error = %error, "Invalid address in smtp.trusted_proxies");
+            error
+        })?;
+    let throttle = Arc::new(Throttle::default());
+    let sessions = Arc::new(Semaphore::new(SESSIONS));
 
     let auth_required = smtp.auth_required;
     info!(address = %listening, hostname = %smtp.hostname, "Mailsis-SMTP started");
@@ -605,24 +705,28 @@ async fn main() -> Result<(), Box<dyn Error>> {
             error!(error = %error, "Failed to accept connection");
             error
         })?;
+        let Ok(permit) = sessions.clone().try_acquire_owned() else {
+            warn!(peer = %addr, "Connection refused: too many sessions");
+            let _ = stream.try_write(b"421 Too many connections, try again later\r\n");
+            continue;
+        };
         let tls_acceptor = tls_acceptor.clone();
-        let tx = tx.clone();
-        let auth_engine = auth_engine.clone();
-        let router = router.clone();
-        let hostname = smtp.hostname.clone();
+        let peer = addr.ip().to_canonical();
+        let mut session = SMTPSession::new(
+            auth_engine.clone(),
+            auth_required,
+            router.clone(),
+            Some(peer),
+        );
+        session.hostname = smtp.hostname.clone();
+        session.port = Some(port);
+        session.max_size = smtp.max_size;
+        session.proxied = proxies.contains(&peer);
+        session.throttle = throttle.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             info!(peer = %addr, "Connection accepted");
-            match handle_smtp_session(
-                stream,
-                tls_acceptor,
-                tx,
-                auth_engine,
-                auth_required,
-                router,
-                hostname,
-            )
-            .await
-            {
+            match handle_smtp_session(stream, tls_acceptor, session).await {
                 Ok(()) => info!(peer = %addr, "Connection closed"),
                 Err(error) => {
                     error!(peer = %addr, error = %error, "SMTP session failed")
@@ -635,40 +739,44 @@ async fn main() -> Result<(), Box<dyn Error>> {
 async fn handle_smtp_session<A: AuthEngine + 'static>(
     stream: TcpStream,
     tls_acceptor: TlsAcceptor,
-    tx: mpsc::Sender<IncomingMessage>,
-    auth_engine: Arc<A>,
-    auth_required: bool,
-    router: Arc<MessageRouter>,
-    hostname: String,
+    mut session: SMTPSession<A>,
 ) -> Result<(), Box<dyn Error>> {
     // Optimize TCP settings, removing the delay and setting the TTL to 64
     stream.set_nodelay(true).expect("Failed to set TCP_NODELAY");
     stream.set_ttl(64).expect("Failed to set TTL");
 
-    // Create a new SMTP session with default values, split the stream into reader and writer
-    // and handle the loop starting the SMTP session
-    let client_ip = stream.peer_addr().ok().map(|addr| addr.ip());
-    let mut session = SMTPSession::new(auth_engine, auth_required, router, client_ip);
-    session.hostname = hostname;
-    session.port = stream.local_addr().ok().map(|addr| addr.port());
+    // Split the stream into reader and writer and handle the loop starting the SMTP session,
+    // which ends after a while however slowly the client goes on
     let (reader, writer) = split(stream);
-    handle_stream(reader, writer, tls_acceptor, tx, &mut session).await?;
-    Ok(())
+    timeout(
+        SESSION_TIME,
+        handle_stream(reader, writer, tls_acceptor, &mut session),
+    )
+    .await?
 }
 
 async fn handle_stream<A: AuthEngine + 'static>(
     reader: ReadHalf<TcpStream>,
     mut writer: WriteHalf<TcpStream>,
     tls_acceptor: TlsAcceptor,
-    tx: mpsc::Sender<IncomingMessage>,
     session: &mut SMTPSession<A>,
 ) -> Result<(), Box<dyn Error>> {
     let mut line = String::with_capacity(4096);
     let mut reader = BufReader::new(reader);
 
-    session
-        .write_response(&mut writer, 220, "localhost Mailsis SMTP")
-        .await;
+    // Take the address of the client from the proxy, which sends it before
+    // anything else, and only connects when it checks that the server is up
+    if session.proxied {
+        read_line(&mut reader, &mut line).await;
+        if line.is_empty() {
+            return Ok(());
+        }
+        session.client_ip = parse_proxy(&line).ok_or("Invalid PROXY protocol header")?;
+        debug!(client = ?session.client_ip, "Client address taken from the proxy");
+    }
+
+    let greeting = format!("{} ESMTP Mailsis", session.hostname);
+    session.write_response(&mut writer, 220, &greeting).await;
 
     loop {
         let (command, argument) = session.read_command(&mut reader, &mut line).await;
@@ -684,11 +792,17 @@ async fn handle_stream<A: AuthEngine + 'static>(
                     .write_response(&mut writer, 220, "Ready to start TLS")
                     .await;
                 let stream = ReadHalf::unsplit(reader.into_inner(), writer);
-                match tls_acceptor.accept(stream).await {
+                match timeout(COMMAND_TIME, tls_acceptor.accept(stream)).await? {
                     Ok(tls_stream) => {
                         info!("TLS handshake complete");
                         session.starttls = true;
-                        return handle_tls_stream(TlsStream::Server(tls_stream), tx, session).await;
+
+                        // Forget what was said before the encryption, which
+                        // anyone in between could have changed
+                        session.helo_domain = None;
+                        session.from.clear();
+                        session.rcpts.clear();
+                        return handle_tls_stream(TlsStream::Server(tls_stream), session).await;
                     }
                     Err(error) => {
                         error!(error = ?error, "TLS handshake failed");
@@ -701,7 +815,6 @@ async fn handle_stream<A: AuthEngine + 'static>(
                     .handle_command(
                         &mut reader,
                         &mut writer,
-                        &tx,
                         &mut line,
                         &command,
                         argument.as_deref(),
@@ -709,13 +822,17 @@ async fn handle_stream<A: AuthEngine + 'static>(
                     .await?;
             }
         }
+
+        if command == "QUIT" {
+            break;
+        }
     }
+    writer.shutdown().await.ok();
     Ok(())
 }
 
 async fn handle_tls_stream<A: AuthEngine + 'static>(
     stream: TlsStream<TcpStream>,
-    tx: mpsc::Sender<IncomingMessage>,
     session: &mut SMTPSession<A>,
 ) -> Result<(), Box<dyn Error>> {
     let (reader, mut writer) = tokio::io::split(stream);
@@ -734,14 +851,70 @@ async fn handle_tls_stream<A: AuthEngine + 'static>(
             .handle_command(
                 &mut reader,
                 &mut writer,
-                &tx,
                 &mut line,
                 &command,
                 argument.as_deref(),
             )
             .await?;
+
+        if command == "QUIT" {
+            break;
+        }
     }
+    writer.shutdown().await.ok();
     Ok(())
+}
+
+/// Reads a line of the client, with its line ending.
+///
+/// The line is left empty when there is none, which ends the session: when the
+/// client is gone, says nothing for too long, or sends a line that is too long
+/// or isn't text.
+async fn read_line<R: AsyncRead + AsyncBufRead + Unpin>(reader: &mut R, line: &mut String) {
+    line.clear();
+    let mut limited = reader.take(LINE_LENGTH);
+    let read = timeout(COMMAND_TIME, limited.read_line(line)).await;
+    if !matches!(read, Ok(Ok(_))) || !line.ends_with('\n') {
+        line.clear();
+    }
+}
+
+/// Splits the argument of a `MAIL` or `RCPT` command, such as
+/// `FROM:<user@example.com> SIZE=1000`, into its address and the parameters
+/// after it, or nothing when it is not written that way.
+fn parse_path<'a>(value: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
+    // SMTP is case-insensitive, check prefix without allocation
+    let start = value.get(..prefix.len())?;
+    if !start.eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let rest = value[prefix.len()..].trim();
+    let (address, parameters) = match rest.strip_prefix('<') {
+        Some(rest) => rest.split_once('>')?,
+        None => rest.split_once(' ').unwrap_or((rest, "")),
+    };
+    let valid = address
+        .chars()
+        .all(|char| !char.is_whitespace() && !char.is_control());
+    valid.then_some((address, parameters.trim()))
+}
+
+/// Reads the address of the client from the line that a proxy sends first, in
+/// version 1 of the PROXY protocol, such as
+/// `PROXY TCP4 203.0.113.9 10.0.0.1 51000 25`.
+///
+/// Returns nothing for any other line, and no address when the proxy says
+/// that it doesn't know the client.
+fn parse_proxy(line: &str) -> Option<Option<IpAddr>> {
+    let mut parts = line.trim_end().strip_prefix("PROXY ")?.split(' ');
+    match parts.next()? {
+        "UNKNOWN" => Some(None),
+        "TCP4" | "TCP6" => {
+            let address: IpAddr = parts.next()?.parse().ok()?;
+            Some(Some(address.to_canonical()))
+        }
+        _ => None,
+    }
 }
 
 /// Loads the credentials from the file and return a MemoryAuthEngine.
@@ -757,22 +930,114 @@ fn load_credentials(path: &str) -> std::io::Result<MemoryAuthEngine> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, sync::Mutex};
 
-    use mailsis_utils::RejectHandler;
+    use mailsis_utils::{
+        load_tls_client_config, EmailMessage, HandlerFuture, MatchType, MessageHandler,
+        MessageTransformer, RejectHandler, RoutingRule, TransformFuture,
+    };
     use tokio::io::duplex;
+    use tokio_rustls::{rustls::pki_types::ServerName, TlsConnector};
 
     use super::*;
 
+    /// Handler that keeps the messages it is given, and fails for the
+    /// recipients of `full.example.com`.
+    #[derive(Default)]
+    struct MemoryHandler {
+        messages: Mutex<Vec<EmailMessage>>,
+    }
+
+    impl MessageHandler for MemoryHandler {
+        fn handle<'a>(&'a self, message: &'a EmailMessage) -> HandlerFuture<'a> {
+            Box::pin(async move {
+                if message.to.ends_with("@full.example.com") {
+                    return Err(HandlerError::Storage("No space left".to_string()));
+                }
+                self.messages.lock().unwrap().push(message.clone());
+                Ok(())
+            })
+        }
+
+        fn name(&self) -> &str {
+            "memory"
+        }
+    }
+
+    /// Transformer that refuses every message.
+    struct RefuseTransformer;
+
+    impl MessageTransformer for RefuseTransformer {
+        fn transform<'a>(&'a self, message: &'a mut EmailMessage) -> TransformFuture<'a> {
+            Box::pin(async move { message.refused = Some("Not wanted".to_string()) })
+        }
+
+        fn name(&self) -> &str {
+            "refuse"
+        }
+    }
+
     fn test_router() -> Arc<MessageRouter> {
-        Arc::new(MessageRouter::new(
-            vec![],
-            Arc::new(mailsis_utils::FileStorageHandler::new(
-                std::path::PathBuf::from("test_mailbox"),
-                false,
-            )),
-            vec![],
-        ))
+        test_router_handler().0
+    }
+
+    /// Builds a router with the handler that takes its messages, and one
+    /// more that refuses what is sent to `strict.example.com`.
+    fn test_router_handler() -> (Arc<MessageRouter>, Arc<MemoryHandler>) {
+        let handler = Arc::new(MemoryHandler::default());
+        let rules = vec![RoutingRule {
+            match_type: MatchType::Domain,
+            pattern: "strict.example.com".to_string(),
+            handler: handler.clone(),
+            transformers: vec![Box::new(RefuseTransformer)],
+            auth_required: None,
+            users_only: None,
+        }];
+        let router = MessageRouter::new(rules, handler.clone(), vec![]);
+        (Arc::new(router), handler)
+    }
+
+    /// Runs a session over a local connection, sending `input` to it, and
+    /// returns everything it answered until it closed the connection.
+    async fn run_session(session: SMTPSession<MemoryAuthEngine>, input: &str) -> String {
+        let mut client = start_session(session).await;
+        client.write_all(input.as_bytes()).await.unwrap();
+        let mut output = String::new();
+        client.read_to_string(&mut output).await.unwrap();
+        output
+    }
+
+    /// Starts a session over a local connection, returning its other end.
+    async fn start_session(session: SMTPSession<MemoryAuthEngine>) -> TcpStream {
+        let certs = get_crate_root().unwrap().join("certs");
+        let config = load_tls_server_config(
+            certs.join("server.cert.pem").to_str().unwrap(),
+            certs.join("server.key.pem").to_str().unwrap(),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ = handle_smtp_session(stream, TlsAcceptor::from(Arc::new(config)), session).await;
+        });
+        TcpStream::connect(address).await.unwrap()
+    }
+
+    /// Hands `input` to a session as the content of a message for `rcpts`,
+    /// returning the last reply.
+    async fn send_data(
+        session: &mut SMTPSession<MemoryAuthEngine>,
+        rcpts: &[&str],
+        input: &[u8],
+    ) -> String {
+        session.from = "sender@example.com".to_string();
+        session.rcpts = rcpts.iter().map(|rcpt| rcpt.to_string()).collect();
+        let mut output = Vec::new();
+        let mut reader = BufReader::new(input);
+        session.handle_data(&mut reader, &mut output).await.unwrap();
+        let output = String::from_utf8(output).unwrap();
+        output.lines().last().unwrap().to_string()
     }
 
     #[tokio::test]
@@ -788,7 +1053,24 @@ mod tests {
         client.read_to_string(&mut output).await.unwrap();
         assert_eq!(
             output,
-            "250-localhost greets you\r\n250-STARTTLS\r\n250 AUTH LOGIN\r\n"
+            "250-localhost greets you\r\n250-SIZE 36700160\r\n250-8BITMIME\r\n250 STARTTLS\r\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_handle_ehlo_helo_encrypted() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
+        session.hostname = "mx.example.com".to_string();
+        session.max_size = 1000;
+        session.starttls = true;
+
+        // Offer to sign in only once the session is encrypted
+        let mut output = Vec::new();
+        session.handle_ehlo_helo(&mut output).await.unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "250-mx.example.com greets you\r\n250-SIZE 1000\r\n250-8BITMIME\r\n250 AUTH LOGIN\r\n"
         );
     }
 
@@ -968,6 +1250,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_handle_auth_with_username_throttled() {
+        let mut map = HashMap::new();
+        map.insert("admin".to_string(), "secret".to_string());
+        let auth_engine = Arc::new(MemoryAuthEngine::from_map(map));
+        let throttle = Arc::new(Throttle::default());
+        let attempt = |username: &'static str, password: &'static str, client: &'static str| {
+            let mut session = SMTPSession::new(
+                auth_engine.clone(),
+                false,
+                test_router(),
+                Some(client.parse().unwrap()),
+            );
+            session.throttle = throttle.clone();
+            async move {
+                let input = format!("{}\r\n", STANDARD.encode(password));
+                let mut reader = BufReader::new(input.as_bytes());
+                let mut output = Vec::new();
+                session
+                    .handle_auth_with_username(
+                        &mut reader,
+                        &mut output,
+                        &mut String::new(),
+                        &STANDARD.encode(username),
+                    )
+                    .await
+                    .unwrap();
+                let output = String::from_utf8(output).unwrap();
+                output.lines().last().unwrap()[..3].to_string()
+            }
+        };
+
+        // Signing in forgets the failures, counted across the sessions
+        assert_eq!(attempt("admin", "wrong", "10.0.0.1").await, "535");
+        assert_eq!(attempt("admin", "secret", "10.0.0.1").await, "235");
+        for _ in 0..ADDRESS_FAILURES {
+            assert_eq!(attempt("ADMIN", "wrong", "10.0.0.1").await, "535");
+        }
+        assert_eq!(attempt("admin", "secret", "10.0.0.2").await, "454");
+
+        // A client who tries many users is stopped too, and no other is
+        let now = Utc::now().timestamp_millis();
+        for _ in 0..CLIENT_FAILURES {
+            throttle.fail("client:10.0.0.3", now);
+        }
+        assert_eq!(attempt("nobody", "wrong", "10.0.0.3").await, "454");
+        assert_eq!(attempt("nobody", "wrong", "10.0.0.4").await, "535");
+    }
+
+    #[tokio::test]
+    async fn test_handle_mail_parameters() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
+        session.max_size = 1000;
+
+        for (value, from, reply) in [
+            ("FROM:<a@b.c> SIZE=1000 BODY=8BITMIME", "a@b.c", "250"),
+            ("from:<a@b.c> size=1 AUTH=<>", "a@b.c", "250"),
+            ("FROM: <>", "", "250"),
+            ("FROM:a@b.c", "a@b.c", "250"),
+            ("FROM:<a@b.c> SIZE=1001", "kept", "552"),
+            ("FROM:<a@b.c> SMTPUTF8", "kept", "555"),
+        ] {
+            session.from = "kept".to_string();
+            let mut output = Vec::new();
+            session.handle_mail(&mut output, value).await.unwrap();
+            assert_eq!(session.from, from, "{value}");
+            assert!(output.starts_with(reply.as_bytes()), "{value}");
+        }
+    }
+
+    #[tokio::test]
     async fn test_handle_mail_auth_required() {
         let auth_engine = Arc::new(MemoryAuthEngine::new());
         let mut session = SMTPSession::new(auth_engine, true, test_router(), None);
@@ -1036,6 +1389,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_handle_rcpt_users_only() {
+        let config = toml::from_str(
+            r#"
+            users_only = true
+
+            [aliases]
+            "postmaster" = "ana@example.com"
+            "abuse@example.com" = "ana@example.com"
+            "old@example.com" = "gone@example.com"
+
+            [handlers.local]
+            type = "file_storage"
+
+            [[routing.rules]]
+            domain = "lists.example.com"
+            handler = "local"
+            users_only = false
+            "#,
+        )
+        .unwrap();
+        let router = build_router(&config, std::path::Path::new("."))
+            .await
+            .unwrap()
+            .with_users(["ana@example.com"].into_iter());
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let mut session = SMTPSession::new(auth_engine, false, Arc::new(router), None);
+
+        // Even a user who signed in can't send to other domains
+        session.authenticated = true;
+        for (rcpt, reply) in [
+            ("Ana@Example.com", "250 OK\r\n"),
+            ("postmaster", "250 OK\r\n"),
+            ("Abuse@example.com", "250 OK\r\n"),
+            ("anything@lists.example.com", "250 OK\r\n"),
+            ("nobody@example.com", "550 No such user here\r\n"),
+            ("old@example.com", "550 No such user here\r\n"),
+            ("someone@example.org", "550 No such user here\r\n"),
+        ] {
+            let mut output = Vec::new();
+            session
+                .handle_rcpt(&mut output, &format!("TO:<{rcpt}>"))
+                .await
+                .unwrap();
+            assert_eq!(String::from_utf8(output).unwrap(), reply, "{rcpt}");
+        }
+
+        // The aliases of a user are one recipient, as named by the user
+        let mut rcpts: Vec<_> = session.rcpts.into_iter().collect();
+        rcpts.sort();
+        assert_eq!(rcpts, ["ana@example.com", "anything@lists.example.com"]);
+    }
+
+    #[tokio::test]
+    async fn test_handle_rcpt_refused() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
+
+        for (value, reply) in [
+            ("TO:<>", "501"),
+            ("TO:<a@b.c> NOTIFY=NEVER", "555"),
+            ("TO:<a@b.c\rX: y>", "501"),
+        ] {
+            let mut output = Vec::new();
+            session.handle_rcpt(&mut output, value).await.unwrap();
+            assert!(output.starts_with(reply.as_bytes()), "{value}");
+        }
+        assert!(session.rcpts.is_empty());
+
+        session.rcpts = (0..RECIPIENTS)
+            .map(|index| format!("{index}@b.c"))
+            .collect();
+        let mut output = Vec::new();
+        session
+            .handle_rcpt(&mut output, "TO:<one@more.c>")
+            .await
+            .unwrap();
+        assert_eq!(output, b"452 Too many recipients\r\n");
+        assert_eq!(session.rcpts.len(), RECIPIENTS);
+    }
+
+    #[tokio::test]
     async fn test_handle_data_no_recipients() {
         let auth_engine = Arc::new(MemoryAuthEngine::new());
         let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
@@ -1044,10 +1478,9 @@ mod tests {
         let (mut client_read, _client_write) = tokio::io::split(client);
         let (server_read, mut server_write) = tokio::io::split(server);
         let mut reader = BufReader::new(server_read);
-        let (tx, _rx) = mpsc::channel(10);
 
         session
-            .handle_data(&mut reader, &mut server_write, &tx)
+            .handle_data(&mut reader, &mut server_write)
             .await
             .unwrap();
         drop(server_write);
@@ -1067,10 +1500,9 @@ mod tests {
         let (mut client_read, _client_write) = tokio::io::split(client);
         let (server_read, mut server_write) = tokio::io::split(server);
         let mut reader = BufReader::new(server_read);
-        let (tx, _rx) = mpsc::channel(10);
 
         session
-            .handle_data(&mut reader, &mut server_write, &tx)
+            .handle_data(&mut reader, &mut server_write)
             .await
             .unwrap();
         drop(server_write);
@@ -1084,7 +1516,8 @@ mod tests {
     #[tokio::test]
     async fn test_handle_data_success() {
         let auth_engine = Arc::new(MemoryAuthEngine::new());
-        let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
+        let (router, handler) = test_router_handler();
+        let mut session = SMTPSession::new(auth_engine, false, router, None);
         session.from = "sender@example.com".to_string();
         session.rcpts.insert("rcpt@example.com".to_string());
 
@@ -1094,7 +1527,6 @@ mod tests {
         let (mut client_read, mut client_write) = tokio::io::split(client);
         let (server_read, mut server_write) = tokio::io::split(server);
         let mut reader = BufReader::new(server_read);
-        let (tx, mut rx) = mpsc::channel(10);
 
         let write_task = tokio::spawn(async move {
             client_write.write_all(body.as_bytes()).await.unwrap();
@@ -1102,7 +1534,7 @@ mod tests {
         });
 
         session
-            .handle_data(&mut reader, &mut server_write, &tx)
+            .handle_data(&mut reader, &mut server_write)
             .await
             .unwrap();
         drop(server_write);
@@ -1114,14 +1546,162 @@ mod tests {
         assert!(output.contains("354 End data"));
         assert!(output.contains("250 Message accepted"));
 
-        let incoming = rx.recv().await.unwrap();
-        assert!(incoming.rcpts.contains("rcpt@example.com"));
-        assert_eq!(incoming.from, "sender@example.com");
-        assert!(incoming.raw.contains("Body text"));
-        assert!(incoming
-            .received
+        let messages = handler.messages.lock().unwrap();
+        assert_eq!(messages[0].to, "rcpt@example.com");
+        assert_eq!(messages[0].from, "sender@example.com");
+        assert_eq!(messages[0].body(), b"Body text\r\n");
+        assert!(messages[0]
+            .header("Received")
             .unwrap()
             .starts_with("from unknown ([unknown]) by localhost (Mailsis) with ESMTP;"));
+    }
+
+    #[tokio::test]
+    async fn test_handle_data_client_ip() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let (router, handler) = test_router_handler();
+        let client_ip = Some("10.0.0.7".parse().unwrap());
+        let mut session = SMTPSession::new(auth_engine, false, router, client_ip);
+
+        // The address of a user isn't checked, though it is recorded
+        let input = b"Subject: Hi\r\n\r\nBody\r\n.\r\n";
+        send_data(&mut session, &["rcpt@example.com"], input).await;
+        session.authenticated = true;
+        send_data(&mut session, &["rcpt@example.com"], input).await;
+        let messages = handler.messages.lock().unwrap();
+        assert_eq!(messages[0].client_ip, client_ip);
+        assert_eq!(messages[1].client_ip, None);
+        assert!(messages[1]
+            .header("Received")
+            .unwrap()
+            .contains("[10.0.0.7]"));
+    }
+
+    #[tokio::test]
+    async fn test_handle_data_too_large() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let (router, handler) = test_router_handler();
+        let mut session = SMTPSession::new(auth_engine, false, router, None);
+
+        // The limit itself is taken in, counted without the dots added
+        session.max_size = 10;
+        let reply = send_data(&mut session, &["a@b.c"], b"..345678\r\n\r\n.\r\n").await;
+        assert_eq!(reply, "552 Message exceeds the maximum size");
+        let reply = send_data(&mut session, &["a@b.c"], b"..2345678\r\n.\r\n").await;
+        assert_eq!(reply, "250 Message accepted");
+        assert_eq!(handler.messages.lock().unwrap().len(), 1);
+        assert!(session.rcpts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_read_data() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let session = SMTPSession::new(auth_engine, false, test_router(), None);
+
+        let long = [b"x".repeat(CHUNK_LENGTH as usize), b".\r\n".to_vec()].concat();
+        let split = [b"x".repeat(CHUNK_LENGTH as usize - 1), b"\r\n".to_vec()].concat();
+        for (input, content) in [
+            // A message with nothing in it
+            (&b".\r\n"[..], &b""[..]),
+            // The dots added by the sender are taken off
+            (b"..\r\n...a\r\nb.\r\n.\r\n", b".\r\n..a\r\nb.\r\n"),
+            // Bytes that aren't UTF-8 are kept
+            (b"caf\xe9 \x00\xff\r\n.\r\n", b"caf\xe9 \x00\xff\r\n"),
+            // Only a dot between two CRLF ends the message
+            (
+                b"a\n.\nb\n.\r\nc\r\n.\n\r\n.\r\n",
+                b"a\n.\nb\n.\r\nc\r\n\n\r\n",
+            ),
+            (b"a\r.\r\n.\r\n", b"a\r.\r\n"),
+            // Lines longer than what is read at once are kept whole, with a
+            // dot in the middle of one being no end
+            (&[&long[..], b".\r\n"].concat(), &long),
+            (&[&split[..], b".\r\n"].concat(), &split),
+        ] {
+            let mut reader = BufReader::new(input);
+            let data = session.read_data(&mut reader).await.unwrap().unwrap();
+            assert!(data == content, "{}", input.escape_ascii());
+        }
+
+        // What follows the end is left for the next command
+        let mut reader = BufReader::new(&b"a\r\n.\r\nQUIT\r\n"[..]);
+        session.read_data(&mut reader).await.unwrap();
+        let mut line = String::new();
+        read_line(&mut reader, &mut line).await;
+        assert_eq!(line, "QUIT\r\n");
+    }
+
+    #[tokio::test]
+    async fn test_read_data_cut_short() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let (router, handler) = test_router_handler();
+        let mut session = SMTPSession::new(auth_engine, false, router, None);
+        session.rcpts.insert("rcpt@example.com".to_string());
+
+        // A message is never stored in part, not even up to the last line
+        for input in [&b""[..], b"Subject: Hi\r\n\r\nHal", b"Hi\r\n.", b"Hi\r\n"] {
+            let error = session
+                .read_data(&mut BufReader::new(input))
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        }
+        let mut output = Vec::new();
+        let mut reader = BufReader::new(&b"Subject: Hi\r\n"[..]);
+        assert!(session.handle_data(&mut reader, &mut output).await.is_err());
+        assert!(handler.messages.lock().unwrap().is_empty());
+        assert!(!String::from_utf8(output).unwrap().contains("250"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_read_data_timeout() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let session = SMTPSession::new(auth_engine, false, test_router(), None);
+
+        let (mut client, server) = duplex(1024);
+        client.write_all(b"Subject: Hi\r\n").await.unwrap();
+        let error = session
+            .read_data(&mut BufReader::new(server))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn test_route() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let (router, handler) = test_router_handler();
+        let mut session = SMTPSession::new(auth_engine, false, router, None);
+
+        // A message that couldn't be stored for someone is asked for again,
+        // and one that was refused for some is still accepted for the others
+        for (rcpts, reply) in [
+            (
+                &["a@example.com", "b@example.com"][..],
+                "250 Message accepted",
+            ),
+            (
+                &["a@full.example.com"],
+                "451 Message not stored, try again later",
+            ),
+            (
+                &[
+                    "a@example.com",
+                    "a@full.example.com",
+                    "a@strict.example.com",
+                ],
+                "451 Message not stored, try again later",
+            ),
+            (&["a@strict.example.com"], "550 Not wanted"),
+            (
+                &["a@strict.example.com", "a@example.com"],
+                "250 Message accepted",
+            ),
+        ] {
+            let input = b"Subject: Hi\r\n\r\nBody\r\n.\r\n";
+            assert_eq!(send_data(&mut session, rcpts, input).await, reply);
+        }
+        assert_eq!(handler.messages.lock().unwrap().len(), 4);
     }
 
     #[test]
@@ -1205,7 +1785,6 @@ mod tests {
         let auth_engine = Arc::new(MemoryAuthEngine::new());
         let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
         session.from = "test@example.com".to_string();
-        let (tx, _rx) = mpsc::channel(10);
 
         let (client, server) = duplex(1024);
         let (mut client_read, _client_write) = tokio::io::split(client);
@@ -1214,7 +1793,7 @@ mod tests {
         let mut line = String::new();
 
         session
-            .handle_command(&mut reader, &mut server_write, &tx, &mut line, "RSET", None)
+            .handle_command(&mut reader, &mut server_write, &mut line, "RSET", None)
             .await
             .unwrap();
         drop(server_write);
@@ -1232,7 +1811,7 @@ mod tests {
         map.insert("admin".to_string(), "secret".to_string());
         let auth_engine = Arc::new(MemoryAuthEngine::from_map(map));
         let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
-        let (tx, _rx) = mpsc::channel(10);
+        session.starttls = true;
 
         let encoded_user = STANDARD.encode("admin");
         let encoded_pass = STANDARD.encode("secret");
@@ -1253,7 +1832,6 @@ mod tests {
             .handle_command(
                 &mut reader,
                 &mut server_write,
-                &tx,
                 &mut line,
                 "AUTH",
                 Some(&arg),
@@ -1268,6 +1846,39 @@ mod tests {
         client_read.read_to_string(&mut output).await.unwrap();
         assert!(session.authenticated);
         assert!(output.contains("235 Authentication successful"));
+    }
+
+    #[tokio::test]
+    async fn test_handle_command_dispatch_auth_unencrypted() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
+
+        // The password is refused before it is sent
+        for arg in [Some("LOGIN"), Some("LOGIN YWRtaW4="), None] {
+            let mut reader = BufReader::new(&b""[..]);
+            let mut output = Vec::new();
+            session
+                .handle_command(&mut reader, &mut output, &mut String::new(), "AUTH", arg)
+                .await
+                .unwrap();
+            assert_eq!(output, b"530 Must issue a STARTTLS command first\r\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_handle_command_dispatch_noop() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
+        session.from = "test@example.com".to_string();
+
+        let mut reader = BufReader::new(&b""[..]);
+        let mut output = Vec::new();
+        session
+            .handle_command(&mut reader, &mut output, &mut String::new(), "NOOP", None)
+            .await
+            .unwrap();
+        assert_eq!(output, b"250 OK\r\n");
+        assert_eq!(session.from, "test@example.com");
     }
 
     #[tokio::test]
@@ -1310,6 +1921,172 @@ mod tests {
         let mut output = String::new();
         client.read_to_string(&mut output).await.unwrap();
         assert_eq!(output, "250 OK\r\n");
+    }
+
+    #[tokio::test]
+    async fn test_handle_smtp_session() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let (router, handler) = test_router_handler();
+        let mut session = SMTPSession::new(auth_engine, false, router, None);
+        session.hostname = "mx.example.com".to_string();
+
+        // The connection is closed after QUIT, without the client doing it
+        let output = run_session(
+            session,
+            "EHLO x\r\nMAIL FROM:<a@b.c>\r\nRCPT TO:<d@e.f>\r\nDATA\r\n\
+             Subject: Hi\r\n\r\nBody\r\n.\r\nQUIT\r\nNOOP\r\n",
+        )
+        .await;
+        assert!(output.starts_with("220 mx.example.com ESMTP Mailsis\r\n250-mx.example.com "));
+        assert!(output.ends_with("250 Message accepted\r\n221 Bye\r\n"));
+        assert_eq!(handler.messages.lock().unwrap()[0].to, "d@e.f");
+    }
+
+    #[tokio::test]
+    async fn test_handle_smtp_session_proxied() {
+        let input = |header: &str| {
+            format!(
+                "{header}EHLO x\r\nMAIL FROM:<a@b.c>\r\nRCPT TO:<d@e.f>\r\nDATA\r\n\
+                 Subject: Hi\r\n\r\nBody\r\n.\r\nQUIT\r\n"
+            )
+        };
+        let proxy = Some("10.0.0.1".parse().unwrap());
+        for (proxied, header, client_ip) in [
+            (
+                true,
+                "PROXY TCP4 203.0.113.9 10.0.0.1 51000 25\r\n",
+                Some(Some("203.0.113.9".parse().unwrap())),
+            ),
+            (true, "PROXY UNKNOWN\r\n", Some(None)),
+            // Without its header nothing is taken from a proxy
+            (true, "", None),
+            // The header of anyone else is one more unknown command
+            (
+                false,
+                "PROXY TCP4 203.0.113.9 10.0.0.1 51000 25\r\n",
+                Some(proxy),
+            ),
+        ] {
+            let auth_engine = Arc::new(MemoryAuthEngine::new());
+            let (router, handler) = test_router_handler();
+            let mut session = SMTPSession::new(auth_engine, false, router, proxy);
+            session.proxied = proxied;
+            let output = run_session(session, &input(header)).await;
+            let messages = handler.messages.lock().unwrap();
+            let seen = messages.first().map(|message| message.client_ip);
+            assert_eq!(seen, client_ip, "{header}");
+            assert_eq!(output.is_empty(), client_ip.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_handle_smtp_session_starttls() {
+        let mut map = HashMap::new();
+        map.insert("ana".to_string(), "secret".to_string());
+        let auth_engine = Arc::new(MemoryAuthEngine::from_map(map));
+        let session = SMTPSession::new(auth_engine, false, test_router(), None);
+
+        // A command sent before the encryption is not run after it
+        let mut client = start_session(session).await;
+        client
+            .write_all(
+                b"EHLO x\r\nMAIL FROM:<a@b.c>\r\nRCPT TO:<d@e.f>\r\nSTARTTLS\r\nRCPT TO:<g@h.i>\r\n",
+            )
+            .await
+            .unwrap();
+        let mut plain = Vec::new();
+        while !plain.ends_with(b"220 Ready to start TLS\r\n") {
+            plain.push(client.read_u8().await.unwrap());
+        }
+
+        let connector = TlsConnector::from(Arc::new(load_tls_client_config().unwrap()));
+        let name = ServerName::try_from("localhost").unwrap();
+        let mut client = connector.connect(name, client).await.unwrap();
+        let input = format!(
+            "DATA\r\nSTARTTLS\r\nEHLO x\r\nAUTH LOGIN\r\n{}\r\n{}\r\nQUIT\r\n",
+            STANDARD.encode("ana"),
+            STANDARD.encode("secret")
+        );
+        client.write_all(input.as_bytes()).await.unwrap();
+        let mut output = String::new();
+        client.read_to_string(&mut output).await.unwrap();
+        assert!(output.starts_with("554 No valid recipients\r\n502 Command not implemented\r\n"));
+        assert!(output.contains("250 AUTH LOGIN\r\n"));
+        assert!(output.ends_with("235 Authentication successful\r\n221 Bye\r\n"));
+    }
+
+    #[tokio::test]
+    async fn test_read_line() {
+        let long = format!("{}\r\n", "x".repeat(LINE_LENGTH as usize));
+        for (input, expected) in [
+            (&b"NOOP\r\nQUIT\r\n"[..], "NOOP\r\n"),
+            (b"", ""),
+            (b"RCPT TO:<ana@exam", ""),
+            (b"\xff\xfe\r\n", ""),
+            (long.as_bytes(), ""),
+        ] {
+            let mut line = "before".to_string();
+            read_line(&mut BufReader::new(input), &mut line).await;
+            assert_eq!(line, expected);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_read_line_timeout() {
+        let (mut client, server) = duplex(1024);
+        client.write_all(b"NO").await.unwrap();
+        let mut line = String::new();
+        read_line(&mut BufReader::new(server), &mut line).await;
+        assert!(line.is_empty());
+    }
+
+    #[test]
+    fn test_parse_path() {
+        for (value, expected) in [
+            ("FROM:<a@b.c>", Some(("a@b.c", ""))),
+            (
+                "from: <a@b.c>  SIZE=1 BODY=7BIT ",
+                Some(("a@b.c", "SIZE=1 BODY=7BIT")),
+            ),
+            ("FROM:a@b.c SIZE=1", Some(("a@b.c", "SIZE=1"))),
+            ("FROM:<>", Some(("", ""))),
+            ("FROM:<a@b.c", None),
+            ("FROM:<a b@c>", None),
+            ("FROM:<a@b.c\rBcc: d@e.f>", None),
+            ("TO:<a@b.c>", None),
+            ("FRO", None),
+            // The prefix can end in the middle of a character
+            ("FROMé", None),
+        ] {
+            assert_eq!(parse_path(value, "FROM:"), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn test_parse_proxy() {
+        let address = |value: &str| Some(Some(value.parse().unwrap()));
+        assert_eq!(
+            parse_proxy("PROXY TCP4 203.0.113.9 10.0.0.1 51000 25\r\n"),
+            address("203.0.113.9")
+        );
+        assert_eq!(
+            parse_proxy("PROXY TCP6 2001:db8::9 ::1 51000 25\r\n"),
+            address("2001:db8::9")
+        );
+        assert_eq!(
+            parse_proxy("PROXY TCP6 ::ffff:203.0.113.9 ::1 51000 25\r\n"),
+            address("203.0.113.9")
+        );
+        assert_eq!(parse_proxy("PROXY UNKNOWN\r\n"), Some(None));
+        for line in [
+            "PROXY\r\n",
+            "PROXY TCP4\r\n",
+            "PROXY TCP4 example.com 10.0.0.1 51000 25\r\n",
+            "PROXY UDP4 203.0.113.9 10.0.0.1 51000 25\r\n",
+            "EHLO example.com\r\n",
+        ] {
+            assert_eq!(parse_proxy(line), None, "{line}");
+        }
     }
 
     #[test]
