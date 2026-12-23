@@ -297,6 +297,12 @@ impl Database {
             .into_owned()
     }
 
+    /// Returns the sum of a column of numbers in a query, as a number of the
+    /// same type, which is a decimal on MySQL and PostgreSQL otherwise.
+    pub fn sum(&self, column: &str) -> String {
+        sum(self.backend, column)
+    }
+
     /// Returns the version of the schema, `0` for an empty database.
     pub async fn version(&self) -> DatabaseResult<i64> {
         self.create("CREATE TABLE IF NOT EXISTS mailsis_schema (version BIGINT NOT NULL)")
@@ -411,6 +417,15 @@ fn upsert(backend: Backend, table: &str, columns: &[&str], keys: &[&str], replac
         ),
         _ => format!("{insert} ON CONFLICT ({}) DO NOTHING", keys.join(", ")),
     }
+}
+
+/// Writes the sum of [`Database::sum`] for the given backend.
+fn sum(backend: Backend, column: &str) -> String {
+    let number = match backend {
+        Backend::MySql => "SIGNED",
+        _ => "BIGINT",
+    };
+    format!("CAST(SUM({column}) AS {number})")
 }
 
 /// Returns `count` placeholders separated by commas, for an `IN (...)` list.
@@ -825,6 +840,13 @@ mod tests {
             upsert(Backend::MySql, "t", &["a", "b"], &["a"], false),
             "INSERT IGNORE INTO t (a, b) VALUES (?, ?)"
         );
+    }
+
+    #[test]
+    fn test_sum() {
+        assert_eq!(sum(Backend::Sqlite, "a"), "CAST(SUM(a) AS BIGINT)");
+        assert_eq!(sum(Backend::Postgres, "a"), "CAST(SUM(a) AS BIGINT)");
+        assert_eq!(sum(Backend::MySql, "a"), "CAST(SUM(a) AS SIGNED)");
     }
 
     #[test]

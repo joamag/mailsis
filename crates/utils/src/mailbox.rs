@@ -781,51 +781,77 @@ impl<S: StorageEngine> Mailbox<S> {
         for value in &values {
             threads = threads.bind(value);
         }
-        let threads: Vec<String> = threads
+        let threads: Vec<(String, i64)> = threads
             .bind(query.limit.clamp(0, PAGE_LIMIT))
             .bind(query.offset.max(0))
             .fetch_all(self.database.pool())
             .await?
             .iter()
-            .map(|row| row.try_get(0))
-            .collect::<Result<_, _>>()?;
+            .map(|row| Ok((row.try_get(0)?, row.try_get(1)?)))
+            .collect::<Result<_, sqlx::Error>>()?;
 
         let mut conversations = Vec::with_capacity(threads.len());
         if !threads.is_empty() {
+            // Read whole only the emails with the date of a newest one, as a
+            // conversation of alerts can hold thousands, and count the others
+            // in place. Add zero to the date to find the emails by their
+            // conversation, as SQLite tries every date of each one otherwise
+            let list = in_list(threads.len());
             let sql = format!(
-                "SELECT {COLUMNS} FROM messages WHERE {filter} AND thread IN ({})",
-                in_list(threads.len())
+                "SELECT {COLUMNS} FROM messages WHERE {filter} AND thread IN ({list}) \
+                 AND message_date + 0 IN ({list})"
             );
             let sql = self.database.sql(&sql);
             let mut entries = sqlx::query(&sql).bind(account);
             for value in &values {
                 entries = entries.bind(value);
             }
-            for thread in &threads {
+            for (thread, _) in &threads {
                 entries = entries.bind(thread);
             }
-            let mut grouped: HashMap<String, Vec<MessageEntry>> = HashMap::new();
+            for (_, date) in &threads {
+                entries = entries.bind(date);
+            }
+            let mut latest: HashMap<String, MessageEntry> = HashMap::new();
             for row in entries.fetch_all(self.database.pool()).await? {
                 let entry = MessageEntry::from_row(&row)?;
-                grouped.entry(entry.thread.clone()).or_default().push(entry);
+                match latest.get(&entry.thread) {
+                    Some(other) if (other.date, &other.id) > (entry.date, &entry.id) => {}
+                    _ => {
+                        latest.insert(entry.thread.clone(), entry);
+                    }
+                }
             }
-            for thread in threads {
-                let Some(entries) = grouped.remove(&thread) else {
-                    continue;
-                };
-                let Some(latest) = entries.iter().max_by_key(|entry| (entry.date, &entry.id))
-                else {
+
+            let sql = format!(
+                "SELECT thread, COUNT(*), MIN(seen), MAX(starred), {} FROM messages \
+                 WHERE {filter} AND thread IN ({list}) GROUP BY thread",
+                self.database.sum("files")
+            );
+            let sql = self.database.sql(&sql);
+            let mut totals = sqlx::query(&sql).bind(account);
+            for value in &values {
+                totals = totals.bind(value);
+            }
+            for (thread, _) in &threads {
+                totals = totals.bind(thread);
+            }
+            for row in totals.fetch_all(self.database.pool()).await? {
+                let thread: String = row.try_get(0)?;
+                let Some(latest) = latest.remove(&thread) else {
                     continue;
                 };
                 conversations.push(Conversation {
                     thread,
-                    latest: latest.clone(),
-                    count: entries.len() as i64,
-                    unread: entries.iter().any(|entry| !entry.seen),
-                    starred: entries.iter().any(|entry| entry.starred),
-                    files: entries.iter().map(|entry| entry.files).sum(),
+                    latest,
+                    count: row.try_get(1)?,
+                    unread: row.try_get::<i64, _>(2)? == 0,
+                    starred: row.try_get::<i64, _>(3)? != 0,
+                    files: row.try_get(4)?,
                 });
             }
+            let place = |thread: &str| threads.iter().position(|(each, _)| each == thread);
+            conversations.sort_by_key(|conversation| place(&conversation.thread));
         }
 
         Ok(ConversationPage {
@@ -2133,6 +2159,39 @@ mod tests {
         assert_eq!(contract.count, 1);
         assert!(!contract.unread);
         assert!(!contract.starred);
+    }
+
+    #[tokio::test]
+    async fn test_conversations_same_date() {
+        let test = test_mailbox(vec![]).await;
+        let mailbox = &test.mailbox;
+        let date = "Fri, 18 Dec 2026 10:00:00 +0000";
+        for (id, thread) in [("b", "x"), ("a", "x"), ("c", "y")] {
+            let references = format!("References: <{thread}@example.com>\r\n");
+            store(
+                mailbox,
+                ACCOUNT,
+                id,
+                &email("ravi@example.com", id, date, &references, id),
+            )
+            .await;
+        }
+        mailbox.sync(ACCOUNT).await.unwrap();
+
+        // Emails of the same date show the last by id, each in its conversation
+        let page = mailbox
+            .conversations(ACCOUNT, &query(Some(Folder::Inbox)))
+            .await
+            .unwrap();
+        let latest: Vec<(&str, &str, i64)> = page
+            .conversations
+            .iter()
+            .map(|each| (each.thread.as_str(), each.latest.id.as_str(), each.count))
+            .collect();
+        assert_eq!(
+            latest,
+            vec![("x@example.com", "b", 2), ("y@example.com", "c", 1)]
+        );
     }
 
     #[tokio::test]
