@@ -87,7 +87,7 @@ const patches = (requests: ReturnType<typeof server>) =>
                 request.method === "PATCH" &&
                 request.path === "/api/conversations",
         )
-        .map((request) => request.body);
+        .map((request) => request.body as { threads: string[] });
 
 /**
  * A server whose inbox holds a, b and c, all read, with routes that can be
@@ -1128,7 +1128,10 @@ describe("MailProvider", () => {
         act(() => kept.mail!.toggleStar());
         act(() => kept.mail!.toggleRead());
 
-        expect(patches(requests).slice(1)).toEqual([
+        // Leave out the reading of the email that showed before
+        expect(
+            patches(requests).filter(({ threads }) => threads.includes("t")),
+        ).toEqual([
             { threads: ["t"], from: "trash", seen: true },
             { threads: ["t"], from: "trash", starred: true },
             { threads: ["t"], from: "trash", seen: false },
