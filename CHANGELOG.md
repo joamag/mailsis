@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Made the IMAP server mark an email read once its body is fetched - [#21](https://github.com/joamag/mailsis/issues/21)
 * Made the SMTP server record how each email was received and where it was routed - [#21](https://github.com/joamag/mailsis/issues/21)
 * Redesigned the README, with a sample session and a diagram of how emails are routed
+* Titles in the steps of the CI workflows
 
 ### Fixed
 
