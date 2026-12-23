@@ -23,6 +23,22 @@ describe("DeliveryDetails", () => {
         expect(step("Stored")).toHaveTextContent("file_storage");
     });
 
+    it("tells an email written in the web interface from one received over SMTP", () => {
+        render(
+            <DeliveryDetails
+                message={message({
+                    received: { protocol: "Web", port: null, encrypted: true },
+                })}
+                onRaw={() => {}}
+            />,
+        );
+
+        expect(step("Received")).toHaveTextContent(
+            "Web interface, encrypted with HTTPS",
+        );
+        expect(step("Received")).not.toHaveTextContent("SMTP");
+    });
+
     it("tells checks that failed, and results that are neither", () => {
         render(
             <DeliveryDetails

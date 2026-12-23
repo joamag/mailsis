@@ -83,6 +83,61 @@ describe("SessionProvider", () => {
         expect(screen.getByRole("status")).toHaveTextContent("signedOut");
     });
 
+    it("goes back to the sign-in when the session ended, asking the server for nothing", async () => {
+        const requests = fakeApi({ "GET /api/session": () => [200, NORA] });
+        renderProvider();
+        await screen.findByText("signedIn nora@example.com");
+
+        act(() => kept.session!.expire());
+
+        expect(screen.getByRole("status")).toHaveTextContent("signedOut");
+        expect(requests).toHaveLength(1);
+    });
+
+    it("gives back once, to the same user alone, what was being written as the session ended", async () => {
+        fakeApi({ "GET /api/session": () => [200, NORA] });
+        renderProvider();
+        await screen.findByText("signedIn nora@example.com");
+        const { hold } = kept.session!;
+
+        act(() => hold("One"));
+        act(() => kept.session!.expire());
+        // Hold too what comes back once the sign-in shows, as from a refusal
+        act(() => hold("Two"));
+        expect(kept.session!.take()).toBeUndefined();
+        act(() => hold("Two"));
+        act(() => kept.session!.enter(NORA));
+
+        expect(kept.session!.take()).toBe("Two");
+        expect(kept.session!.take()).toBeUndefined();
+
+        // Hold nothing for a mailbox from before the last sign-in
+        act(() => hold("Late"));
+        expect(kept.session!.take()).toBeUndefined();
+
+        act(() => kept.session!.hold("For Nora"));
+        act(() => kept.session!.expire());
+        act(() =>
+            kept.session!.enter({ ...NORA, address: "ravi@example.com" }),
+        );
+        expect(kept.session!.take()).toBeUndefined();
+    });
+
+    it("lets go of what was being written when told, and when the user signs out", async () => {
+        fakeApi({ "GET /api/session": () => [200, NORA] });
+        renderProvider();
+        await screen.findByText("signedIn nora@example.com");
+
+        act(() => kept.session!.hold("Saved"));
+        act(() => kept.session!.hold());
+        expect(kept.session!.take()).toBeUndefined();
+
+        act(() => kept.session!.hold("Signed out"));
+        await act(() => kept.session!.signOut());
+        act(() => kept.session!.enter(NORA));
+        expect(kept.session!.take()).toBeUndefined();
+    });
+
     it("forgets the answer of the server once it is gone", async () => {
         let answer: (value: [number, unknown]) => void = () => {};
         fakeApi({

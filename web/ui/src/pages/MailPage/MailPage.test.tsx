@@ -19,6 +19,7 @@ import { SessionProvider, useSession } from "../../state/SessionProvider";
 import { ToastProvider } from "../../state/ToastProvider";
 import { NORA, fakeApi } from "../../test/api";
 import type { Routes } from "../../test/api";
+import { FakeEventSource } from "../../test/events";
 import { conversation, message, page } from "../../test/mail";
 import { CARD_CLOSE, CARD_OPEN, MailPage, SEARCH_REST } from "./MailPage";
 
@@ -519,6 +520,108 @@ describe("MailPage", () => {
         expect(screen.getByRole("textbox", { name: "Forward" })).toHaveValue(
             "Fish.",
         );
+    });
+
+    it("shows a row pressed in Split after an email was opened in List", async () => {
+        window.localStorage.setItem(VIEW_KEY, "list");
+        server();
+        renderPage();
+        await screen.findByRole("button", { name: /^Open Menu/ });
+        press("Enter");
+        await waitFor(() => expect(subject()).toBe("Menu for Saturday"));
+
+        press("2");
+        fireEvent.click(
+            screen.getByRole("button", { name: /^Open Can you look/ }),
+        );
+
+        await waitFor(() =>
+            expect(subject()).toBe("Can you look at the contract before noon?"),
+        );
+    });
+
+    it("shows every address a reply goes to, and warns, when it isn't the sender's", async () => {
+        const requests = server({
+            "GET /api/conversations/menu": () => [
+                200,
+                {
+                    thread: "menu",
+                    messages: [
+                        message({
+                            id: "menu-1",
+                            thread: "menu",
+                            subject: "Menu for Saturday",
+                            from: {
+                                name: "Ana Costa",
+                                address: "ana@corp.example",
+                            },
+                            reply_to: [
+                                {
+                                    name: "Ana Costa",
+                                    address: "ana@evil.example",
+                                },
+                                { name: "", address: "copy@evil.example" },
+                            ],
+                        }),
+                    ],
+                    earlier: 0,
+                },
+            ],
+        });
+        await opened();
+        const everyone = "Ana Costa <ana@evil.example> and copy@evil.example";
+        expect(screen.getByText(`Reply to ${everyone}`)).toBeInTheDocument();
+
+        press("r");
+
+        expect(screen.getByText(`To ${everyone}`)).toBeInTheDocument();
+        expect(screen.getByRole("note")).toHaveTextContent(
+            "Replies go to another address than the sender's, ana@corp.example.",
+        );
+        fireEvent.change(screen.getByRole("textbox", { name: "Reply" }), {
+            target: { value: "Paid." },
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        await waitFor(() =>
+            expect(
+                requests.find((request) => request.path === "/api/send")?.body,
+            ).toMatchObject({
+                to: ["Ana Costa <ana@evil.example>", "copy@evil.example"],
+            }),
+        );
+    });
+
+    it("names everyone a reply to one's own email goes to, and still them once another email comes", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const own = message({
+            id: "menu-1",
+            thread: "menu",
+            subject: "Menu for Saturday",
+            from: { name: NORA.name, address: NORA.address },
+            to: [
+                { name: "Bo", address: "bo@b.example" },
+                { name: "Cy", address: "cy@b.example" },
+            ],
+        });
+        let messages = [own];
+        server({
+            "GET /api/conversations/menu": () => [
+                200,
+                { thread: "menu", messages, earlier: 0 },
+            ],
+        });
+        await opened();
+
+        press("r");
+        expect(screen.getByText("To Bo and Cy")).toBeInTheDocument();
+        expect(screen.queryByRole("note")).toBeNull();
+
+        messages = [own, message({ id: "menu-2", thread: "menu" })];
+        act(() => FakeEventSource.sources[0].emit("mail"));
+        await screen.findByText(/See you at eight!/);
+
+        expect(screen.getByText("To Bo and Cy")).toBeInTheDocument();
     });
 
     it("answers with R, A and F, and shows a reply sent at once", async () => {

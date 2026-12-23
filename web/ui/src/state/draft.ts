@@ -131,6 +131,36 @@ export const written = (name: string, address: string) => {
 export const nameOf = (person: Person) => person.name || person.address;
 
 /**
+ * Names a person with their address, without the marks that would turn the
+ * text around and show another address in its place.
+ */
+export const fullOf = ({ name, address }: Person) => {
+    const plain = name.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+    return plain ? `${plain} <${address}>` : address;
+};
+
+/**
+ * Keeps each address once, whatever its case, and none of those besides.
+ */
+const distinct = (besides: string[] = []) => {
+    const seen = new Set(besides.map((each) => each.toLowerCase()));
+    return (address: string) => {
+        const key = address.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    };
+};
+
+/**
+ * Keeps each person once, by their address, leaving out those besides.
+ */
+export function onceOf(people: Person[], besides: Person[] = []) {
+    const fresh = distinct(besides.map((person) => person.address));
+    return people.filter((person) => fresh(person.address));
+}
+
+/**
  * Splits an address field into the recipients it names, by its commas,
  * leaving those inside quotes alone, where a backslash escapes a quote.
  */
@@ -159,16 +189,30 @@ export const recipients = (value: string) => {
 };
 
 /**
+ * The address of a recipient, written alone or after a name.
+ */
+const addressOf = (recipient: string) =>
+    (/<([^>]*)>\s*$/.exec(recipient)?.[1] ?? recipient).trim();
+
+/**
+ * Everyone a draft goes to, each once, in the first field that names them.
+ */
+export function recipientsOf(draft: Draft) {
+    const fresh = distinct();
+    const [to, cc, bcc] = [draft.to, draft.cc, draft.bcc].map((field) =>
+        recipients(field).filter((each) => fresh(addressOf(each))),
+    );
+    return { to, cc, bcc };
+}
+
+/**
  * Tells whether an address field names at least one address, and only addresses.
  */
 export const valid = (value: string) => {
     const all = recipients(value);
     return (
         all.length > 0 &&
-        all.every((each) => {
-            const address = /<([^>]*)>\s*$/.exec(each)?.[1] ?? each;
-            return /^[^\s@<>]+@[^\s@<>]+$/.test(address.trim());
-        })
+        all.every((each) => /^[^\s@<>]+@[^\s@<>]+$/.test(addressOf(each)))
     );
 };
 
@@ -202,25 +246,39 @@ export const answeredOf = (conversation: ConversationView, me: string) =>
     conversation.messages[conversation.messages.length - 1];
 
 /**
+ * Tells whether two addresses are the same, whatever their case.
+ */
+const same = (one: string, other: string) =>
+    one.toLowerCase() === other.toLowerCase();
+
+/**
  * The people a reply goes to: those the sender asked replies to go to, or
  * else the sender, or, for an email of the user's own, the people it went to.
  */
 export const repliedOf = (message: MessageView, me: string) => {
-    if (message.from.address === me && message.to.length) return message.to;
-    return message.reply_to.length ? message.reply_to : [message.from];
+    if (same(message.from.address, me) && message.to.length)
+        return onceOf(message.to);
+    return message.reply_to.length ? onceOf(message.reply_to) : [message.from];
 };
+
+/**
+ * Tells whether a reply goes to another address than the sender's, as the
+ * sender asked, which is also how someone would pass for them.
+ */
+export const divertedOf = (message: MessageView, me: string) =>
+    !same(message.from.address, me) &&
+    repliedOf(message, me).some(
+        (person) => !same(person.address, message.from.address),
+    );
 
 /**
  * The people an answer to all goes to besides those a reply goes to, in Cc.
  */
-export function othersOf(message: MessageView, me: string) {
-    const replied = new Set(
-        repliedOf(message, me).map((person) => person.address),
+export const othersOf = (message: MessageView, me: string) =>
+    onceOf(
+        [...message.to, ...message.cc],
+        [...repliedOf(message, me), { name: "", address: me }],
     );
-    return [...message.to, ...message.cc].filter(
-        (person) => person.address !== me && !replied.has(person.address),
-    );
-}
 
 /**
  * The people of the rows of the list, whom the address fields suggest: who

@@ -6,7 +6,7 @@ const meta = {
     component: ReplyBox,
     args: {
         me: { name: "Nora Vale", address: "nora@example.com" },
-        who: "Tomás Reis",
+        to: ["Tomás Reis"],
         others: ["Sofia Marchetti", "Ravi Menon"],
         invalid: false,
         onReply: () => {},
@@ -51,6 +51,28 @@ export const Reply: Story = {
  */
 export const ReplyAll: Story = {
     args: { draft: emptyDraft({ mode: "all", inline: true }) },
+};
+
+/**
+ * A reply that goes to another address than the sender's, as their email
+ * asks, with a warning and every address it goes to.
+ */
+export const Diverted: Story = {
+    args: {
+        to: ["Ana Costa <ana@evil.example>", "copy@evil.example"],
+        sender: "ana@corp.example",
+        draft: emptyDraft({ mode: "reply", inline: true }),
+    },
+};
+
+/**
+ * A reply to many people, all of them named.
+ */
+export const Many: Story = {
+    args: {
+        to: Array.from({ length: 24 }, (_, index) => `Person ${index + 1}`),
+        draft: emptyDraft({ mode: "reply", inline: true }),
+    },
 };
 
 /**

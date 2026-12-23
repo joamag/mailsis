@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { conversation, page } from "../test/mail";
+import { NOW, conversation, page } from "../test/mail";
 import {
     INBOX,
     currentOf,
@@ -27,6 +27,35 @@ const filled = (overrides: Partial<MailState> = {}): MailState => ({
 
 const threads = (state: MailState) => state.rows.map((row) => row?.thread);
 
+/**
+ * The conversations t0 to the one before `to`, from `from` on, t0 the newest.
+ */
+const run = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, index) =>
+        conversation(
+            `t${from + index}`,
+            {},
+            { date: NOW - (from + index) * 60 * 1000 },
+        ),
+    );
+
+/**
+ * An inbox of 250 conversations, whose first two pages came.
+ */
+const long = (overrides: Partial<MailState> = {}): MailState => ({
+    ...[0, 100].reduce(
+        (state, offset) =>
+            mailReducer(state, {
+                type: "page",
+                key: KEY,
+                offset,
+                page: page(run(offset, offset + 100), 250),
+            }),
+        initialMail(),
+    ),
+    ...overrides,
+});
+
 describe("initialMail", () => {
     it("starts in the inbox, with nothing loaded yet", () => {
         expect(initialMail()).toEqual({
@@ -35,6 +64,8 @@ describe("initialMail", () => {
             ready: false,
             selected: null,
             open: null,
+            away: null,
+            lost: null,
             info: false,
             counts: { folders: {}, kinds: {} },
             fresh: [],
@@ -173,6 +204,22 @@ describe("mailReducer", () => {
         expect(state.selected).toBeNull();
     });
 
+    it("shows once a row that a page brings and that was in another", () => {
+        const state = mailReducer(long(), {
+            type: "page",
+            key: KEY,
+            offset: 100,
+            page: page(run(99, 199), 251),
+        });
+
+        expect(state.rows).toHaveLength(251);
+        expect(state.rows[99]).toBeUndefined();
+        expect(state.rows[100]?.thread).toBe("t99");
+        expect(new Set(threads(state).filter(Boolean)).size).toBe(
+            threads(state).filter(Boolean).length,
+        );
+    });
+
     it("ignores a page of a place that was left", () => {
         const state = filled();
 
@@ -201,6 +248,45 @@ describe("mailReducer", () => {
         expect(threads(state)).toEqual(["new", "a", "b", "c", "d"]);
         expect(state.fresh).toEqual(["new"]);
         expect(state.selected).toBe("b");
+    });
+
+    it("keeps the rows past the first page of a refresh, further down for what came", () => {
+        const state = mailReducer(long({ selected: "t150", open: "t150" }), {
+            type: "refresh",
+            key: KEY,
+            page: page(
+                [conversation("new", {}, { date: NOW + 1 }), ...run(0, 99)],
+                251,
+            ),
+        });
+
+        expect(state.rows).toHaveLength(251);
+        expect(threads(state).slice(98, 102)).toEqual([
+            "t97",
+            "t98",
+            "t99",
+            "t100",
+        ]);
+        expect(state.rows[151]?.thread).toBe("t150");
+        expect(state.rows[201]).toBeUndefined();
+        expect(state.fresh).toEqual(["new"]);
+    });
+
+    it("leaves out of a refresh the rows of the first page that are gone", () => {
+        const state = mailReducer(long(), {
+            type: "refresh",
+            key: KEY,
+            page: page([...run(0, 5), ...run(6, 101)], 249),
+        });
+
+        expect(state.rows).toHaveLength(249);
+        expect(threads(state)).not.toContain("t5");
+        expect(threads(state).slice(98, 102)).toEqual([
+            "t99",
+            "t100",
+            "t101",
+            "t102",
+        ]);
     });
 
     it("chooses the first row of a refresh when none was chosen, with nothing new yet", () => {
@@ -256,6 +342,18 @@ describe("mailReducer", () => {
         expect(state.info).toBe(true);
     });
 
+    it("shows the row chosen in place of the conversation open, in Split", () => {
+        const state = mailReducer(filled({ selected: "a", open: "a" }), {
+            type: "select",
+            thread: "c",
+        });
+
+        expect(currentOf(state, "split")).toBe("c");
+        expect(
+            mailReducer(filled(), { type: "select", thread: "c" }).open,
+        ).toBeNull();
+    });
+
     it("steps the chosen row down and up, within the list", () => {
         let state = filled({ info: true });
 
@@ -288,6 +386,102 @@ describe("mailReducer", () => {
 
         expect(state.open).toBe("c");
         expect(state.selected).toBe("c");
+    });
+
+    it("steps on from the open conversation past the first page after a refresh", () => {
+        const refreshed = mailReducer(
+            long({ selected: "t150", open: "t150" }),
+            { type: "refresh", key: KEY, page: page(run(0, 100), 250) },
+        );
+
+        expect(mailReducer(refreshed, { type: "step", delta: 1 }).open).toBe(
+            "t151",
+        );
+        expect(mailReducer(refreshed, { type: "step", delta: -1 }).open).toBe(
+            "t149",
+        );
+    });
+
+    it("steps on from where a row was when it left the list by itself", () => {
+        const gone = mailReducer(filled({ selected: "b", open: "b" }), {
+            type: "refresh",
+            key: KEY,
+            page: page(["a", "c", "d"].map((thread) => conversation(thread))),
+        });
+        expect(gone.open).toBe("b");
+
+        const next = mailReducer(gone, { type: "step", delta: 1 });
+        expect(next.open).toBe("c");
+        expect(next.lost).toBeNull();
+        expect(mailReducer(gone, { type: "step", delta: -1 }).open).toBe("a");
+
+        // Keep it over another refresh, which knows nothing of it any more
+        const again = mailReducer(gone, {
+            type: "refresh",
+            key: KEY,
+            page: page(["a", "c", "d"].map((thread) => conversation(thread))),
+        });
+        expect(mailReducer(again, { type: "step", delta: 1 }).open).toBe("c");
+    });
+
+    it("doesn't step from a conversation opened from outside the list", () => {
+        const state = mailReducer(filled({ selected: "c" }), {
+            type: "open",
+            thread: "x",
+        });
+        expect(state.away).toBe("x");
+        expect(state.selected).toBe("c");
+
+        expect(mailReducer(state, { type: "step", delta: 1 })).toBe(state);
+        expect(mailReducer(state, { type: "step", delta: -1 })).toBe(state);
+        expect(
+            mailReducer(state, { type: "open", thread: "b" }).away,
+        ).toBeNull();
+    });
+
+    it("goes back from a conversation of outside the list to the row chosen before", () => {
+        const open = mailReducer(filled({ selected: "c" }), {
+            type: "open",
+            thread: "x",
+        });
+
+        const closed = mailReducer(open, { type: "open", thread: null });
+        expect(closed.selected).toBe("c");
+        expect(closed.away).toBeNull();
+
+        // Close it as it leaves too, leaving the chosen row alone
+        const left = mailReducer(open, {
+            type: "remove",
+            threads: ["x"],
+            keepOpen: true,
+        });
+        expect(left.open).toBeNull();
+        expect(left.selected).toBe("c");
+        expect(threads(left)).toEqual(["a", "b", "c", "d"]);
+    });
+
+    it("keeps the place of a row that left by itself as it opens and closes", () => {
+        const gone = mailReducer(filled({ selected: "b" }), {
+            type: "refresh",
+            key: KEY,
+            page: page(["a", "c", "d"].map((thread) => conversation(thread))),
+        });
+
+        const open = mailReducer(gone, { type: "open", thread: "b" });
+        expect(open.away).toBeNull();
+        expect(mailReducer(open, { type: "step", delta: 1 }).open).toBe("c");
+        const closed = mailReducer(open, { type: "open", thread: null });
+        expect(mailReducer(closed, { type: "step", delta: 1 }).selected).toBe(
+            "c",
+        );
+    });
+
+    it("starts from the top when the chosen row isn't in the list, with nothing open", () => {
+        const state = filled({ selected: "z" });
+
+        expect(mailReducer(state, { type: "step", delta: 1 }).selected).toBe(
+            "a",
+        );
     });
 
     it("doesn't step through an empty list", () => {
@@ -449,6 +643,23 @@ describe("mailReducer", () => {
         expect(state.rows).toEqual([]);
         expect(state.selected).toBeNull();
         expect(state.open).toBeNull();
+    });
+
+    it("goes on to the row in the place of one that had left by itself", () => {
+        const gone = mailReducer(filled({ selected: "b", open: "b" }), {
+            type: "refresh",
+            key: KEY,
+            page: page(["a", "c", "d"].map((thread) => conversation(thread))),
+        });
+
+        const state = mailReducer(gone, {
+            type: "remove",
+            threads: ["b"],
+            keepOpen: true,
+        });
+
+        expect(state.open).toBe("c");
+        expect(state.selected).toBe("c");
     });
 
     it("keeps the rows that haven't come when a row leaves", () => {

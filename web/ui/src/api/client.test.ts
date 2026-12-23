@@ -40,6 +40,7 @@ const sent = (fetch: ReturnType<typeof answer>, call = 0) => {
         path,
         method: init.method,
         headers: init.headers as Record<string, string>,
+        keepalive: init.keepalive,
         body: init.body ? JSON.parse(init.body as string) : undefined,
     };
 };
@@ -70,6 +71,16 @@ describe("keepCsrf", () => {
 
         expect(sent(fetch, 0).headers["X-Mailsis-CSRF"]).toBe("token");
         expect(sent(fetch, 1).headers["X-Mailsis-CSRF"]).toBeUndefined();
+    });
+
+    it("lets a deletion go on as the page closes, and nothing else", async () => {
+        const fetch = answer(200, {});
+
+        await api.dropUpload("u");
+        await api.saveDraft({});
+
+        expect(sent(fetch, 0).keepalive).toBe(true);
+        expect(sent(fetch, 1).keepalive).toBe(false);
     });
 
     it("sends a change refused for its token once more, with the token of the session now", async () => {

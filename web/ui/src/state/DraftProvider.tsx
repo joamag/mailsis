@@ -10,7 +10,7 @@ import {
 } from "react";
 import type { ReactNode } from "react";
 import { ApiError, api } from "../api/client";
-import type { ConversationView } from "../api/types";
+import type { ConversationView, Upload } from "../api/types";
 import { messages } from "../strings/messages";
 import {
     bodyOf,
@@ -20,7 +20,7 @@ import {
     draftReducer,
     emptyDraft,
     initialDraft,
-    recipients,
+    recipientsOf,
     replyDraft,
     valid,
 } from "./draft";
@@ -34,7 +34,7 @@ import type {
 import { useMail } from "./MailProvider";
 import { hold } from "./motion";
 import { useSession } from "./SessionProvider";
-import { useToast } from "./ToastProvider";
+import { TOAST_TIME, useToast } from "./ToastProvider";
 
 /**
  * How long the draft rests before it is saved, in milliseconds.
@@ -45,6 +45,12 @@ export const SAVE_REST = 700;
  * How long a draft that couldn't be saved waits to be saved again, in milliseconds.
  */
 export const SAVE_RETRY = 5000;
+
+/**
+ * How long the files of a discarded draft are kept, in milliseconds, a
+ * little longer than its Undo shows.
+ */
+export const UNDO_REST = TOAST_TIME + 1000;
 
 /**
  * How long a sent reply shows in its conversation before the server has it,
@@ -106,11 +112,7 @@ type Props = {
  * Names who an email went to, as a toast says it: "Tomás Reis and 2 more".
  */
 export const whomOf = (draft: Draft) => {
-    const all = [
-        ...recipients(draft.to),
-        ...recipients(draft.cc),
-        ...recipients(draft.bcc),
-    ];
+    const all = Object.values(recipientsOf(draft)).flat();
     const first = (all[0] ?? "")
         .replace(/\s*<.*$/, "")
         .replace(/"/g, "")
@@ -126,12 +128,17 @@ export function DraftProvider({ children }: Props) {
     const [pending, setPending] = useState<Pending[]>([]);
     const [recalled, setRecalled] = useState(0);
     const [failures, setFailures] = useState(0);
-    const { user } = useSession();
+    const [dropped, setDropped] = useState(0);
+    const { user, expire, hold: keep, take } = useSession();
     const { current } = useMail();
     const { tell } = useToast();
     const latest = useRef(state);
     const loaded = useRef(false);
     const saved = useRef("null");
+    const saving = useRef<Promise<unknown>>(undefined);
+    const saves = useRef(0);
+    const sending = useRef(0);
+    const discarded = useRef<{ before: DraftState; timer: number }>(undefined);
     const where = useRef(current);
     const named = useRef(0);
     const uploading = useRef(new Map<string, number>());
@@ -145,19 +152,76 @@ export function DraftProvider({ children }: Props) {
     }, []);
 
     /**
-     * Changes the draft, and its copy at once, for what is done next.
+     * Changes the draft, and its copy at once, for what is done next, kept
+     * with the session too until the server has it.
      */
-    const send = useCallback((action: DraftAction) => {
-        latest.current = draftReducer(latest.current, action);
-        // Let a move draw it in its transition, inside one
-        const held = hold(() =>
-            dispatch({ type: "restore", state: latest.current }),
-        );
-        if (!held) dispatch(action);
+    const send = useCallback(
+        (action: DraftAction) => {
+            latest.current = draftReducer(latest.current, action);
+            keep(latest.current.draft && latest.current);
+            // Let a move draw it in its transition, inside one
+            const held = hold(() =>
+                dispatch({ type: "restore", state: latest.current }),
+            );
+            if (!held) dispatch(action);
+        },
+        [keep],
+    );
+
+    /**
+     * Goes to the sign-in when a refusal tells that the session ended, which
+     * keeps the draft for its user, telling whether it did.
+     */
+    const ended = useCallback(
+        (failure: unknown) => {
+            if (!(failure instanceof ApiError) || failure.status !== 401) {
+                return false;
+            }
+            expire();
+            return true;
+        },
+        [expire],
+    );
+
+    /**
+     * Lets go of the files of the draft discarded last, which nothing
+     * brings back any more.
+     */
+    const release = useCallback(() => {
+        const gone = discarded.current;
+        if (!gone) return;
+        discarded.current = undefined;
+        window.clearTimeout(gone.timer);
+        for (const upload of gone.before.draft?.uploads ?? []) letGo(upload);
     }, []);
 
-    // Bring back the draft kept on the server, minimised, as the app opens
+    // Let go of them too as the page closes, unless it may come back as it
+    // is, and as the mailbox is left
     useEffect(() => {
+        const close = (event: PageTransitionEvent) => {
+            if (!event.persisted) release();
+        };
+        window.addEventListener("pagehide", close);
+        return () => {
+            window.removeEventListener("pagehide", close);
+            release();
+        };
+    }, [release]);
+
+    // Bring back the draft being written as the session ended, or the one
+    // kept on the server, minimised, as the app opens
+    useEffect(() => {
+        const writing = take() as DraftState | undefined;
+        if (writing?.draft) {
+            loaded.current = true;
+            // Save it, whatever the server has
+            saved.current = "";
+            send({
+                type: "restore",
+                state: { ...writing, draft: { ...writing.draft, id: name() } },
+            });
+            return;
+        }
         api.draft().then(
             ({ draft }) => {
                 loaded.current = true;
@@ -175,25 +239,35 @@ export function DraftProvider({ children }: Props) {
                 loaded.current = true;
             },
         );
-    }, [name, send]);
+    }, [name, send, take]);
 
     // Keep the draft on the server once the typing rests, and try again a
     // while after a save failed, telling it once
     useEffect(() => {
         if (!loaded.current) return;
+        // Leave to the server the draft on its way to be sent
+        if (!state.draft && sending.current) return;
         const data = JSON.stringify(state.draft ?? null);
-        if (data === saved.current) return;
+        if (data === saved.current) return keep();
         const timer = window.setTimeout(
             () => {
-                const saving = state.draft
+                const save = state.draft
                     ? api.saveDraft(state.draft)
                     : api.dropDraft();
-                saving.then(
+                saves.current += 1;
+                saving.current = save;
+                save.then(
                     () => {
+                        if (saving.current === save) saving.current = undefined;
                         saved.current = data;
+                        // Keep only what was written since
+                        const now = latest.current.draft ?? null;
+                        if (JSON.stringify(now) === data) keep();
                         setFailures(0);
                     },
-                    () => {
+                    (failure) => {
+                        if (saving.current === save) saving.current = undefined;
+                        if (ended(failure)) return;
                         if (!failures)
                             tell({ text: messages.compose.notSaved });
                         setFailures((count) => count + 1);
@@ -203,7 +277,7 @@ export function DraftProvider({ children }: Props) {
             failures ? SAVE_RETRY : SAVE_REST,
         );
         return () => window.clearTimeout(timer);
-    }, [state.draft, failures, tell]);
+    }, [state.draft, failures, dropped, ended, keep, tell]);
 
     // Take a reply out of the box when another email shows, as it belongs to its own
     useEffect(() => {
@@ -292,14 +366,22 @@ export function DraftProvider({ children }: Props) {
                 const before = latest.current;
                 if (!before.draft) return;
                 send({ type: "drop" });
-                if (busy(before.draft)) {
-                    tell({
-                        text: messages.compose.discarded,
-                        undo: () => {
-                            if (!restore(before)) held();
-                        },
-                    });
-                }
+                if (!busy(before.draft)) return;
+                release();
+                // Keep its files for as long as Undo may bring it back
+                const gone = {
+                    before,
+                    timer: window.setTimeout(release, UNDO_REST),
+                };
+                discarded.current = gone;
+                tell({
+                    text: messages.compose.discarded,
+                    undo: () => {
+                        if (!restore(gone.before)) return held();
+                        window.clearTimeout(gone.timer);
+                        discarded.current = undefined;
+                    },
+                });
             },
             send: () => {
                 const before = latest.current;
@@ -334,19 +416,31 @@ export function DraftProvider({ children }: Props) {
                               date: Date.now(),
                           }
                         : undefined;
+                sending.current += 1;
                 send({ type: "drop" });
                 if (shown) setPending((kept) => [...kept, shown]);
-                api.send({
-                    to: recipients(draft.to),
-                    cc: recipients(draft.cc),
-                    bcc: recipients(draft.bcc),
-                    subject: draft.subject,
-                    body,
-                    reply_to: draft.replyTo,
-                    forward: draft.forward,
-                    uploads: draft.uploads.map((upload) => upload.id),
-                }).then(
+                const go = () =>
+                    api.send({
+                        ...recipientsOf(draft),
+                        subject: draft.subject,
+                        body,
+                        reply_to: draft.replyTo,
+                        forward: draft.forward,
+                        uploads: draft.uploads.map((upload) => upload.id),
+                    });
+                const asOf = saves.current;
+                // Let a save on its way end first, as it would bring back on
+                // the server the draft that sending it drops there
+                const gone = saving.current
+                    ? saving.current.then(go, go)
+                    : go();
+                gone.then(
                     ({ id, wait }) => {
+                        sending.current -= 1;
+                        // Know that the server dropped its draft, and maybe
+                        // one saved meanwhile, which is then saved again
+                        saved.current = saves.current === asOf ? "null" : "";
+                        setDropped((count) => count + 1);
                         setPending((kept) =>
                             kept.map((each) =>
                                 each === shown ? { ...each, id } : each,
@@ -366,18 +460,21 @@ export function DraftProvider({ children }: Props) {
                                 setPending((kept) =>
                                     kept.filter((each) => each.id !== id),
                                 );
-                                api.undo(id).catch(() => {
+                                api.undo(id).catch((failure) => {
                                     send({ type: "drop" });
+                                    if (ended(failure)) return;
                                     tell({ text: messages.compose.tooLate });
                                 });
                             },
                         });
                     },
                     (failure) => {
+                        sending.current -= 1;
                         setPending((kept) =>
                             kept.filter((each) => each !== shown),
                         );
                         restore(before);
+                        if (ended(failure)) return;
                         setRecalled((count) => count + 1);
                         tell({ text: refusalOf(failure) });
                     },
@@ -402,13 +499,23 @@ export function DraftProvider({ children }: Props) {
                         (upload) => {
                             settle();
                             const draft = latest.current.draft;
-                            // Let go of a file whose draft is gone, or another
-                            if (draft?.id !== owner) {
-                                api.dropUpload(upload.id).catch(
-                                    () => undefined,
-                                );
+                            const gone = discarded.current;
+                            // Keep a file with its draft while Undo may bring
+                            // that back, and let go of one whose draft is gone
+                            if (gone?.before.draft?.id === owner) {
+                                gone.before = {
+                                    ...gone.before,
+                                    draft: {
+                                        ...gone.before.draft,
+                                        uploads: [
+                                            ...gone.before.draft.uploads,
+                                            upload,
+                                        ],
+                                    },
+                                };
                                 return;
                             }
+                            if (draft?.id !== owner) return letGo(upload);
                             send({
                                 type: "change",
                                 change: {
@@ -418,6 +525,7 @@ export function DraftProvider({ children }: Props) {
                         },
                         (failure) => {
                             settle();
+                            if (ended(failure)) return;
                             tell({ text: uploadRefusalOf(failure, file.name) });
                         },
                     );
@@ -434,13 +542,20 @@ export function DraftProvider({ children }: Props) {
                         ),
                     },
                 });
-                api.dropUpload(id).catch(() => undefined);
+                letGo({ id });
             },
         };
-    }, [state, pending, recalled, name, send, tell, user]);
+    }, [state, pending, recalled, name, ended, release, send, tell, user]);
 
     return <DraftContext value={drafting}>{children}</DraftContext>;
 }
+
+/**
+ * Removes from the server a file that no draft has any more, which it would
+ * remove itself after a day.
+ */
+const letGo = ({ id }: Pick<Upload, "id">) =>
+    void api.dropUpload(id).catch(() => undefined);
 
 /**
  * Tells why the server refused an email.

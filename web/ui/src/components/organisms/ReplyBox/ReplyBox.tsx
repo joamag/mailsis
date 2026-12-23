@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import type { Ref } from "react";
 import type { Draft, Mode } from "../../../state/draft";
 import { messages } from "../../../strings/messages";
@@ -8,6 +8,7 @@ import { Icon } from "../../atoms/Icon/Icon";
 import { IconButton } from "../../atoms/IconButton/IconButton";
 import { KeyHint } from "../../atoms/KeyHint/KeyHint";
 import { TextButton } from "../../atoms/TextButton/TextButton";
+import { Notice } from "../../molecules/Notice/Notice";
 import styles from "./ReplyBox.module.css";
 
 /**
@@ -18,9 +19,15 @@ const TALLEST = 440;
 type Props = {
     me: { name: string; address: string };
     /**
-     * Who the email answered is from.
+     * Everyone the reply goes to, by name, or with their address when it
+     * isn't the sender's.
      */
-    who: string;
+    to: string[];
+    /**
+     * The address of the sender of the email answered, when the reply goes
+     * to another one, which the box warns of.
+     */
+    sender?: string;
     /**
      * The names of the others it went to, whom Reply all adds in Cc.
      */
@@ -48,11 +55,13 @@ const ICONS = { reply: "reply", all: "replyAll", forward: "forward" } as const;
  * Folded, it is a row like the messages above it, with a field that says
  * who the reply goes to, and Reply all and Forward beside it. Open, the
  * field grows into an editor, with a switch between the three ways to
- * answer, which keep what was written.
+ * answer, which keep what was written. It names everyone a reply goes to,
+ * and warns when that isn't the sender, as someone passing for them may ask.
  */
 export function ReplyBox({
     me,
-    who,
+    to,
+    sender,
     others,
     draft,
     invalid,
@@ -65,7 +74,9 @@ export function ReplyBox({
     ref,
 }: Props) {
     const body = useRef<HTMLTextAreaElement>(null);
-    const to = useRef<HTMLInputElement>(null);
+    const address = useRef<HTMLInputElement>(null);
+    const whom = useId();
+    const warning = useId();
     const open = draft && !draft.folded;
     const words = messages.reply;
 
@@ -80,7 +91,9 @@ export function ReplyBox({
     useEffect(() => {
         if (!open) return;
         const field =
-            draft?.mode === "forward" && !draft.to ? to.current : body.current;
+            draft?.mode === "forward" && !draft.to
+                ? address.current
+                : body.current;
         field?.focus({ preventScroll: true });
         if (field === body.current && body.current) {
             const end = body.current.value.length;
@@ -103,9 +116,7 @@ export function ReplyBox({
                     >
                         <Icon name={ICONS[mode]} />
                         <span>
-                            {draft
-                                ? words.yours(mode, who)
-                                : words.replyTo(who)}
+                            {draft ? words.yours(mode, to) : words.replyTo(to)}
                         </span>
                         <KeyHint keys="R" />
                     </button>
@@ -168,7 +179,7 @@ export function ReplyBox({
                         >
                             <span>{messages.compose.to}</span>
                             <input
-                                ref={to}
+                                ref={address}
                                 value={draft.to}
                                 list={people}
                                 placeholder={
@@ -184,16 +195,28 @@ export function ReplyBox({
                             />
                         </label>
                     ) : (
-                        <p className={styles.who}>
-                            {words.toLine(who, mode === "all" ? others : [])}
+                        <p id={whom} className={styles.who}>
+                            {words.toLine(to, mode === "all" ? others : [])}
                         </p>
                     )}
                 </header>
+                {mode !== "forward" && sender && (
+                    <div className={styles.warning}>
+                        <Notice
+                            id={warning}
+                            tone="wait"
+                            text={words.diverted(sender)}
+                        />
+                    </div>
+                )}
                 <textarea
                     ref={body}
                     className={styles.body}
                     value={draft.body}
                     aria-label={words.modes[mode]}
+                    aria-describedby={
+                        mode === "forward" ? undefined : `${whom} ${warning}`
+                    }
                     placeholder={
                         mode === "forward"
                             ? words.forwardPlaceholder

@@ -36,7 +36,8 @@ type Props = {
     label: string;
     onAction: (thread: string, action: RowAction) => void;
     /**
-     * Asks for the rows between two positions, as they come into view.
+     * Tells the rows in view, between two positions, for the ones that
+     * haven't come, or may have changed, to be asked for.
      */
     onNeed: (from: number, to: number) => void;
 };
@@ -207,10 +208,9 @@ export function MessageList({
         return () => window.clearTimeout(timer);
     }, [intro, ready]);
 
-    // Ask for the rows in view that haven't come yet
+    // Tell the rows in view, as they change and as they are scrolled
     useEffect(() => {
-        if (rows.slice(first, last + 1).some((row) => !row))
-            onNeed(first, last);
+        if (rows.length) onNeed(first, last);
     }, [rows, first, last, onNeed]);
 
     // Keep the chosen row in view as it moves

@@ -29,6 +29,7 @@ export function DeliveryDetails({ message, onRaw }: Props) {
                     <span>
                         {received
                             ? words.receivedText(
+                                  received.protocol,
                                   received.port,
                                   received.encrypted,
                               )

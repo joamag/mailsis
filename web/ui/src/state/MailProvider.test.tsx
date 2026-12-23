@@ -6,9 +6,14 @@ import type { Conversation } from "../api/types";
 import { NORA, fakeApi } from "../test/api";
 import type { Routes } from "../test/api";
 import { FakeEventSource } from "../test/events";
-import { conversation, message, page } from "../test/mail";
+import { NOW, conversation, message, page } from "../test/mail";
 import { endTransitions, fakeTransitions } from "../test/motion";
-import { MailProvider, useMail } from "./MailProvider";
+import {
+    EVENTS_LONGEST,
+    EVENTS_RETRY,
+    MailProvider,
+    useMail,
+} from "./MailProvider";
 import { VIEW_KEY } from "./preferences";
 import { PreferencesProvider } from "./PreferencesProvider";
 import { SessionProvider, useSession } from "./SessionProvider";
@@ -147,6 +152,43 @@ const renderProvider = () =>
             </SignedIn>
         </SessionProvider>,
     );
+
+/**
+ * An inbox of many conversations, t0 the newest, listed a page at a time
+ * from the rows a test changes, as the server would.
+ */
+const many = (count: number) => {
+    const inbox = Array.from({ length: count }, (_, index) =>
+        conversation(`t${index}`, {}, { date: NOW - index * 60 * 1000 }),
+    );
+    const list = (url: URL): [number, unknown] => {
+        const offset = Number(url.searchParams.get("offset"));
+        return [200, page(inbox.slice(offset, offset + 100), inbox.length)];
+    };
+    return {
+        inbox,
+        list,
+        /**
+         * Brings a new email in, as another client or a sender would.
+         */
+        arrive: (thread: string) =>
+            inbox.unshift(conversation(thread, {}, { date: NOW + 1 })),
+        /**
+         * Takes a conversation out of the inbox.
+         */
+        leave: (thread: string) => {
+            const index = inbox.findIndex((row) => row.thread === thread);
+            if (index >= 0) inbox.splice(index, 1);
+        },
+    };
+};
+
+/**
+ * How many times the list was asked for from a position.
+ */
+const askedFrom = (requests: ReturnType<typeof server>, offset: number) =>
+    requests.filter((request) => request.path.includes(`offset=${offset}&`))
+        .length;
 
 /**
  * Renders the mailbox and waits for its first page.
@@ -429,7 +471,7 @@ describe("MailProvider", () => {
         await waitFor(() => expect(text("rows")).toContain("t100"));
     });
 
-    it("asks again for the rows a push or a move left out of pages that came", async () => {
+    it("asks again for the pages a push may have changed, or a move left a hole in", async () => {
         vi.stubGlobal("EventSource", FakeEventSource);
         FakeEventSource.sources = [];
         const requests = server({
@@ -455,17 +497,315 @@ describe("MailProvider", () => {
         act(() => kept.mail!.need(150, 160));
         await waitFor(() => expect(text("rows")).toContain("t150"));
 
-        // Ask again for the second page, as a push brings the first alone
+        // Ask again for the second page, as a push brings the first alone,
+        // showing what was there until it comes
         act(() => FakeEventSource.sources[0].emit("mail"));
-        await waitFor(() => expect(text("rows")).not.toContain("t150"));
+        await waitFor(() => expect(asked(0)).toBe(2));
+        await act(async () => undefined);
+        expect(text("rows")).toContain("t150");
+        expect(asked(100)).toBe(1);
         act(() => kept.mail!.need(150, 160));
         await waitFor(() => expect(asked(100)).toBe(2));
-        await waitFor(() => expect(text("rows")).toContain("t150"));
+        act(() => kept.mail!.need(150, 160));
+        expect(asked(100)).toBe(2);
 
         // Shift a hole into the end of the second page with a row that leaves
         act(() => kept.mail!.archive("t0"));
         act(() => kept.mail!.need(199, 199));
         await waitFor(() => expect(asked(100)).toBe(3));
+    });
+
+    it.each(["list", "focus", "split"])(
+        "keeps the conversation open past the first page in its place after a push, in %s",
+        async (view) => {
+            window.localStorage.setItem(VIEW_KEY, view);
+            vi.stubGlobal("EventSource", FakeEventSource);
+            FakeEventSource.sources = [];
+            const box = many(250);
+            const requests = server({
+                "GET /api/conversations": (_, url) => box.list(url),
+            });
+            renderProvider();
+            await waitFor(() => expect(text("rows")).toContain("t0,"));
+            act(() => kept.mail!.need(150, 160));
+            await waitFor(() => expect(text("rows")).toContain("t150"));
+            act(() => kept.mail!.open("t150"));
+
+            box.arrive("new");
+            act(() => FakeEventSource.sources[0].emit("mail"));
+            await waitFor(() => expect(text("rows")).toContain("new,t0"));
+
+            // Read its page again, which a list that is hidden doesn't ask for
+            await waitFor(() => expect(askedFrom(requests, 100)).toBe(2));
+            expect(text("rows")?.split(",")[151]).toBe("t150");
+
+            act(() => kept.mail!.step(1));
+            expect(text("chosen")).toBe("t151 t151 t151");
+            act(() => kept.mail!.step(-1));
+            act(() => kept.mail!.step(-1));
+            expect(text("chosen")).toBe("t149 t149 t149");
+
+            act(() => kept.mail!.archive());
+            await waitFor(() =>
+                expect(patches(requests).at(-1)).toEqual({
+                    threads: ["t149"],
+                    from: "inbox",
+                    folder: "archive",
+                }),
+            );
+        },
+    );
+
+    it("asks ahead for the page after the one of the conversation that shows", async () => {
+        window.localStorage.setItem(VIEW_KEY, "list");
+        const box = many(250);
+        const requests = server({
+            "GET /api/conversations": (_, url) => box.list(url),
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toContain("t0,"));
+
+        act(() => kept.mail!.open("t80"));
+        expect(askedFrom(requests, 100)).toBe(0);
+        act(() => kept.mail!.open("t99"));
+
+        await waitFor(() => expect(text("rows")).toContain("t100"));
+        act(() => kept.mail!.step(1));
+        expect(text("chosen")).toBe("t100 t100 t100");
+    });
+
+    it("moves from its folder a conversation that another client took out of the list", async () => {
+        window.localStorage.setItem(VIEW_KEY, "focus");
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const box = many(3);
+        const requests = server({
+            "GET /api/conversations": (_, url) => box.list(url),
+            "PATCH /api/conversations": () => [200, { ids: [], folders: {} }],
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("t0,t1,t2"));
+        act(() => kept.mail!.open("t1"));
+
+        box.leave("t1");
+        act(() => FakeEventSource.sources[0].emit("mail"));
+        await waitFor(() => expect(text("rows")).toBe("t0,t2"));
+        expect(text("chosen")).toBe("t1 t1 t1");
+        act(() => kept.mail!.archive());
+
+        // Go on to the next, as there is nothing of it to put back
+        await waitFor(() =>
+            expect(patches(requests).at(-1)).toEqual({
+                threads: ["t1"],
+                from: "inbox",
+                folder: "archive",
+            }),
+        );
+        await act(async () => undefined);
+        expect(text("chosen")).toBe("t2 t2 t2");
+        expect(text("toast")).toBe("");
+    });
+
+    it("asks again for a refresh asked before a move, which would bring its row back", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const box = many(3);
+        let answer: () => void = () => {};
+        let slow = false;
+        const requests = server({
+            "GET /api/conversations": (_, url) => {
+                const now = box.list(url);
+                if (!slow) return now;
+                slow = false;
+                return new Promise((resolve) => (answer = () => resolve(now)));
+            },
+            "PATCH /api/conversations": () => {
+                box.leave("t0");
+                return [200, { ids: ["t0-1"], folders: { "t0-1": "inbox" } }];
+            },
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("t0,t1,t2"));
+
+        slow = true;
+        act(() => FakeEventSource.sources[0].emit("mail"));
+        act(() => kept.mail!.archive("t0"));
+        await waitFor(() => expect(text("toast")).toBe("Archived"));
+        const before = askedFrom(requests, 0);
+        await act(async () => answer());
+
+        expect(text("rows")).toBe("t1,t2");
+        await waitFor(() => expect(askedFrom(requests, 0)).toBe(before + 1));
+        await waitFor(() => expect(text("rows")).toBe("t1,t2"));
+    });
+
+    it("asks again once a move ends for a refresh that came while it was on its way", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const box = many(3);
+        let done: () => void = () => {};
+        const requests = server({
+            "GET /api/conversations": (_, url) => box.list(url),
+            "PATCH /api/conversations": () =>
+                new Promise((resolve) => {
+                    done = () => {
+                        box.leave("t0");
+                        resolve([
+                            200,
+                            { ids: ["t0-1"], folders: { "t0-1": "inbox" } },
+                        ]);
+                    };
+                }),
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("t0,t1,t2"));
+
+        // Ask after the move, which the server hasn't made yet
+        act(() => kept.mail!.archive("t0"));
+        box.arrive("new");
+        act(() => FakeEventSource.sources[0].emit("mail"));
+        await act(async () => undefined);
+        expect(text("rows")).toBe("t1,t2");
+        const before = askedFrom(requests, 0);
+
+        await act(async () => done());
+
+        await waitFor(() => expect(text("rows")).toBe("new,t1,t2"));
+        expect(askedFrom(requests, 0)).toBe(before + 1);
+    });
+
+    it("reads again a folder reached before the move into it ended", async () => {
+        let done: () => void = () => {};
+        let archived: Conversation[] = [conversation("old")];
+        const requests = server({
+            "GET /api/conversations": (_, url) => [
+                200,
+                page(
+                    url.searchParams.get("folder") === "archive"
+                        ? archived
+                        : [conversation("a"), conversation("b")],
+                ),
+            ],
+            "PATCH /api/conversations": () =>
+                new Promise((resolve) => {
+                    done = () => {
+                        archived = [conversation("a"), conversation("old")];
+                        resolve([
+                            200,
+                            { ids: ["a-1"], folders: { "a-1": "inbox" } },
+                        ]);
+                    };
+                }),
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("a,b"));
+
+        act(() => kept.mail!.archive("a"));
+        act(() => kept.mail!.go({ folder: "archive", query: "" }));
+        await waitFor(() => expect(text("rows")).toBe("old"));
+        await act(async () => done());
+
+        await waitFor(() => expect(text("rows")).toBe("a,old"));
+        expect(
+            requests.filter((request) =>
+                request.path.includes("folder=archive"),
+            ),
+        ).toHaveLength(2);
+    });
+
+    it("leaves out the answers of a folder that was left", async () => {
+        const answers: Record<string, () => void> = {};
+        const requests = server({
+            "GET /api/conversations": (_, url) => {
+                const folder = String(url.searchParams.get("folder"));
+                return new Promise((resolve) => {
+                    answers[folder] = () =>
+                        resolve([200, page([conversation(folder)])]);
+                });
+            },
+        });
+        renderProvider();
+        await waitFor(() => expect(answers.inbox).toBeDefined());
+        const first = answers.inbox;
+
+        act(() => kept.mail!.go({ folder: "sent", query: "" }));
+        await act(async () => first());
+        expect(text("rows")).toBe("");
+        await act(async () => answers.sent());
+
+        expect(text("rows")).toBe("sent");
+        expect(askedFrom(requests, 0)).toBe(2);
+    });
+
+    it("asks again for a page asked before a move, which would show a row twice", async () => {
+        const box = many(250);
+        let answer: () => void = () => {};
+        let slow = true;
+        server({
+            "GET /api/conversations": (_, url) => {
+                const now = box.list(url);
+                if (url.searchParams.get("offset") !== "100" || !slow)
+                    return now;
+                slow = false;
+                return new Promise((resolve) => (answer = () => resolve(now)));
+            },
+            "PATCH /api/conversations": () => {
+                box.leave("t0");
+                return [200, { ids: ["t0-1"], folders: { "t0-1": "inbox" } }];
+            },
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toContain("t0,"));
+
+        act(() => kept.mail!.need(95, 120));
+        act(() => kept.mail!.archive("t0"));
+        await waitFor(() => expect(text("toast")).toBe("Archived"));
+        await act(async () => answer());
+        act(() => kept.mail!.need(95, 120));
+
+        const rows = () => text("rows")!.split(",");
+        await waitFor(() =>
+            expect(rows().slice(98, 101)).toEqual(["t99", "t100", "t101"]),
+        );
+        expect(rows().filter((row) => row === "t100")).toHaveLength(1);
+        expect(rows()).not.toContain("t0");
+    });
+
+    it("doesn't take out again, with a refresh asked before, a row that Undo put back", async () => {
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const box = many(3);
+        const [first] = box.inbox;
+        let answer: () => void = () => {};
+        let slow = false;
+        server({
+            "GET /api/conversations": (_, url) => {
+                const now = box.list(url);
+                if (!slow) return now;
+                slow = false;
+                return new Promise((resolve) => (answer = () => resolve(now)));
+            },
+            "PATCH /api/conversations": () => {
+                box.leave("t0");
+                return [200, { ids: ["t0-1"], folders: { "t0-1": "inbox" } }];
+            },
+            "PATCH /api/messages": () => {
+                box.inbox.unshift(first);
+                return [200, { changed: 1 }];
+            },
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("t0,t1,t2"));
+        act(() => kept.mail!.archive("t0"));
+        await waitFor(() => expect(text("toast")).toBe("Archived"));
+
+        slow = true;
+        act(() => FakeEventSource.sources[0].emit("mail"));
+        act(() => kept.toast!.toast!.undo!());
+        expect(text("rows")).toBe("t0,t1,t2");
+        await act(async () => answer());
+
+        expect(text("rows")).toBe("t0,t1,t2");
     });
 
     it("steps through the conversations", async () => {
@@ -756,6 +1096,57 @@ describe("MailProvider", () => {
         expect(patches(requests)).toHaveLength(1);
     });
 
+    it("reads, flags and stars in the trash the emails of the trash alone", async () => {
+        const requests = server({
+            "GET /api/conversations": (_, url) => [
+                200,
+                page([
+                    conversation(
+                        url.searchParams.get("folder") === "trash" ? "t" : "a",
+                        { unread: true },
+                    ),
+                ]),
+            ],
+            "GET /api/conversations/t": () => [
+                200,
+                {
+                    thread: "t",
+                    messages: [
+                        message({ id: "t-1", folder: "sent", seen: false }),
+                        message({ id: "t-2", folder: "trash", seen: false }),
+                    ],
+                    earlier: 0,
+                },
+            ],
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("a"));
+
+        act(() => kept.mail!.go({ folder: "trash", query: "" }));
+        await waitFor(() => expect(text("emails")).toContain("t-2"));
+        await waitFor(() => expect(text("flags")).toBe(""));
+        act(() => kept.mail!.toggleStar());
+        act(() => kept.mail!.toggleRead());
+
+        expect(patches(requests).slice(1)).toEqual([
+            { threads: ["t"], from: "trash", seen: true },
+            { threads: ["t"], from: "trash", starred: true },
+            { threads: ["t"], from: "trash", seen: false },
+        ]);
+        expect(text("emails")).toBe("t-1*,t-2*+");
+    });
+
+    it("leaves the trash out of the flags of a search begun there", async () => {
+        const requests = server();
+        await ready();
+        act(() => kept.mail!.go({ folder: "trash", query: "sea" }));
+        await waitFor(() => expect(text("rows")).toBe("a,b,c"));
+
+        act(() => kept.mail!.toggleStar("b"));
+
+        expect(patches(requests)).toEqual([{ threads: ["b"], starred: true }]);
+    });
+
     it("puts the read flag back when the server refuses it", async () => {
         server({
             "PATCH /api/conversations": () => [500, { error: "internal" }],
@@ -976,6 +1367,100 @@ describe("MailProvider", () => {
         act(() => source.emit("open"));
 
         await waitFor(() => expect(pages()).toBe(before + 1));
+    });
+
+    it("opens the stream again, later each time, when it is closed for good", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const requests = server();
+        const { unmount } = renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("a,b,c"));
+        const { sources } = FakeEventSource;
+        act(() => sources[0].emit("open"));
+        const before = askedFrom(requests, 0);
+
+        // Leave alone a connection that the browser makes again
+        act(() => sources[0].fail(false));
+        await act(async () => vi.advanceTimersByTime(EVENTS_LONGEST));
+        expect(sources).toHaveLength(1);
+
+        act(() => sources[0].fail(true));
+        await act(async () => vi.advanceTimersByTime(EVENTS_RETRY - 1));
+        expect(sources).toHaveLength(1);
+        await act(async () => vi.advanceTimersByTime(1));
+        expect(sources).toHaveLength(2);
+
+        act(() => sources[1].fail(true));
+        await act(async () => vi.advanceTimersByTime(EVENTS_RETRY));
+        expect(sources).toHaveLength(2);
+        await act(async () => vi.advanceTimersByTime(EVENTS_RETRY));
+        expect(sources).toHaveLength(3);
+
+        // Catch up once it opens, and listen on, starting over if it closes again
+        expect(askedFrom(requests, 0)).toBe(before);
+        act(() => sources[2].emit("open"));
+        expect(askedFrom(requests, 0)).toBe(before + 1);
+        act(() => sources[2].emit("mail"));
+        expect(askedFrom(requests, 0)).toBe(before + 2);
+        act(() => sources[2].fail(true));
+        await act(async () => vi.advanceTimersByTime(EVENTS_RETRY));
+        expect(sources).toHaveLength(4);
+
+        // Never wait longer than the longest
+        for (let index = 3; index < 13; index++) {
+            act(() => sources[index].fail(true));
+            await act(async () => vi.advanceTimersByTime(EVENTS_LONGEST));
+            expect(sources).toHaveLength(index + 2);
+        }
+
+        act(() => sources[13].fail(true));
+        unmount();
+        await act(async () => vi.advanceTimersByTime(EVENTS_LONGEST));
+        expect(sources).toHaveLength(14);
+        expect(sources[13].closed).toBe(true);
+    });
+
+    it("catches up with a stream that only opens at a later try", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        const requests = server();
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("a,b,c"));
+        const { sources } = FakeEventSource;
+
+        act(() => sources[0].fail(true));
+        await act(async () => vi.advanceTimersByTime(EVENTS_RETRY));
+        const before = askedFrom(requests, 0);
+        act(() => sources[1].emit("open"));
+
+        expect(askedFrom(requests, 0)).toBe(before + 1);
+    });
+
+    it("signs out, rather than try again for ever, when the stream closed as the session ended", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        vi.stubGlobal("EventSource", FakeEventSource);
+        FakeEventSource.sources = [];
+        let ended = false;
+        server({
+            "GET /api/counts": () =>
+                ended
+                    ? [401, { error: "unauthorized" }]
+                    : [200, { folders: {}, kinds: {} }],
+        });
+        renderProvider();
+        await waitFor(() => expect(text("rows")).toBe("a,b,c"));
+
+        ended = true;
+        act(() => FakeEventSource.sources[0].fail(true));
+        await act(async () => vi.advanceTimersByTime(EVENTS_RETRY));
+
+        await waitFor(() => expect(text("session")).toBe("signedOut"));
+        const opened = FakeEventSource.sources.length;
+        await act(async () => vi.advanceTimersByTime(EVENTS_LONGEST));
+        expect(FakeEventSource.sources).toHaveLength(opened);
+        expect(FakeEventSource.sources.at(-1)?.closed).toBe(true);
     });
 
     it("reads the conversation that shows again after a push, showing it until it comes", async () => {

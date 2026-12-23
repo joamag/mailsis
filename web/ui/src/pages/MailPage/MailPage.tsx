@@ -40,7 +40,10 @@ import { commandsOf, matching } from "../../state/commands";
 import type { CommandId } from "../../state/commands";
 import {
     answeredOf,
+    divertedOf,
+    fullOf,
     nameOf,
+    onceOf,
     othersOf,
     peopleOf,
     repliedOf,
@@ -367,9 +370,19 @@ export function MailPage() {
             .at(-1);
     const verdict = theirs ? verdictOf(theirs) : undefined;
 
-    // Find the email a reply answers, of the conversation that shows
+    // Find the email a reply answers, of the conversation that shows: that of
+    // the draft written there, whatever came since, or else the newest
+    const writing =
+        draft?.inline && draft.thread === mail.conversation?.thread
+            ? draft
+            : undefined;
     const answered =
-        mail.conversation && answeredOf(mail.conversation, me.address);
+        mail.conversation &&
+        (mail.conversation.messages.find(
+            (message) => message.id === (writing?.replyTo ?? writing?.forward),
+        ) ??
+            answeredOf(mail.conversation, me.address));
+    const diverted = !!answered && divertedOf(answered, me.address);
 
     /**
      * Answers the conversation that shows, opening the chosen one first.
@@ -637,12 +650,12 @@ export function MailPage() {
                         onPersonLeave={leaveCard}
                         onEditAgain={(message) =>
                             compose({
-                                to: message.to
+                                to: onceOf(message.to)
                                     .map((person) =>
                                         written(person.name, person.address),
                                     )
                                     .join(", "),
-                                cc: message.cc
+                                cc: onceOf(message.cc, message.to)
                                     .map((person) =>
                                         written(person.name, person.address),
                                     )
@@ -656,16 +669,16 @@ export function MailPage() {
                             <ReplyBox
                                 ref={box}
                                 me={me}
-                                who={nameOf(repliedOf(answered, me.address)[0])}
+                                to={repliedOf(answered, me.address).map(
+                                    diverted ? fullOf : nameOf,
+                                )}
+                                sender={
+                                    diverted ? answered.from.address : undefined
+                                }
                                 others={othersOf(answered, me.address).map(
                                     nameOf,
                                 )}
-                                draft={
-                                    draft?.inline &&
-                                    draft.thread === mail.conversation.thread
-                                        ? draft
-                                        : undefined
-                                }
+                                draft={writing}
                                 invalid={invalid}
                                 people="people"
                                 onReply={respond}

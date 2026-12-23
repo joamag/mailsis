@@ -60,6 +60,17 @@ export type MailState = {
      */
     open: string | null;
     /**
+     * The thread opened from outside the list, as from the command box,
+     * which isn't of the place, or has no row in it yet.
+     */
+    away: string | null;
+    /**
+     * Where the row of the chosen or open conversation was when it left the
+     * list by itself, as when another client moved it, for the next and the
+     * previous one to be told from there.
+     */
+    lost: number | null;
+    /**
      * Whether the delivery details of the open conversation show.
      */
     info: boolean;
@@ -84,6 +95,8 @@ export function initialMail(): MailState {
         ready: false,
         selected: null,
         open: null,
+        away: null,
+        lost: null,
         info: false,
         counts: { folders: {}, kinds: {} },
         fresh: [],
@@ -144,6 +157,43 @@ export function neighbourOf(
 }
 
 /**
+ * Returns where the chosen or open conversation was in the rows, when the
+ * new ones don't have it, and none when they do.
+ */
+function lostOf(
+    state: MailState,
+    rows: (Conversation | undefined)[],
+): number | null {
+    const thread = state.open ?? state.selected;
+    const at = (list: typeof rows) =>
+        list.findIndex((row) => row?.thread === thread);
+    if (!thread || at(rows) >= 0) return null;
+    const index = at(state.rows);
+    return index >= 0 ? index : state.lost;
+}
+
+/**
+ * Returns the rows with a refreshed first page over them. The rows past it
+ * stay, further down when others came before them, until their pages are
+ * read again, and those that would be in the first page and aren't are gone.
+ */
+function refreshed(
+    rows: (Conversation | undefined)[],
+    { conversations, total }: ConversationPage,
+): (Conversation | undefined)[] {
+    const first = new Set(conversations.map((each) => each.thread));
+    const last = conversations.at(-1)?.latest.date ?? 0;
+    const rest = rows.filter(
+        (row) => !row || (!first.has(row.thread) && row.latest.date <= last),
+    );
+    return Array.from({ length: total }, (_, index) =>
+        index < conversations.length
+            ? conversations[index]
+            : rest[index - conversations.length],
+    );
+}
+
+/**
  * The rules of the mailbox.
  */
 export function mailReducer(state: MailState, action: MailAction): MailState {
@@ -156,16 +206,25 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
                 ready: false,
                 selected: null,
                 open: null,
+                away: null,
+                lost: null,
                 info: false,
                 fresh: [],
             };
         case "page": {
             if (action.key !== placeKey(state.place)) return state;
+            const came = new Set(
+                action.page.conversations.map((each) => each.thread),
+            );
             // Make the rows that haven't come real empty values, never holes,
-            // which some() and filter() would skip
+            // which some() and filter() would skip, and leave out of the
+            // others those the page brings, as each shows once
             const rows = Array.from(
                 { length: action.page.total },
-                (_, index) => state.rows[index],
+                (_, index) => {
+                    const row = state.rows[index];
+                    return row && came.has(row.thread) ? undefined : row;
+                },
             );
             action.page.conversations.forEach((conversation, index) => {
                 if (action.offset + index < rows.length) {
@@ -176,6 +235,7 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
             return {
                 ...state,
                 rows,
+                lost: lostOf(state, rows),
                 ready: state.ready || action.offset === 0,
                 selected:
                     first && !state.selected
@@ -186,14 +246,11 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
         case "refresh": {
             if (action.key !== placeKey(state.place)) return state;
             const known = new Set(state.rows.map((row) => row?.thread));
-            const rows = Array.from(
-                { length: action.page.total },
-                (_, index): Conversation | undefined =>
-                    action.page.conversations[index],
-            );
+            const rows = refreshed(state.rows, action.page);
             return {
                 ...state,
                 rows,
+                lost: lostOf(state, rows),
                 ready: true,
                 selected: state.selected ?? rows[0]?.thread ?? null,
                 // Take nothing for new before the first page came
@@ -210,13 +267,22 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
             return {
                 ...state,
                 selected: action.thread,
+                open: state.open && action.thread,
+                away: null,
+                lost: null,
                 info: action.thread === state.selected ? state.info : false,
                 fresh: [],
             };
         case "step": {
-            // Move the open conversation on, or else the chosen row
+            // Move the open conversation on, or else the chosen row, and one
+            // that left the list from where it was
             const from = state.open ?? state.selected;
-            const index = state.rows.findIndex((row) => row?.thread === from);
+            let index = state.rows.findIndex((row) => row?.thread === from);
+            if (index < 0 && state.lost !== null) {
+                index = state.lost - (action.delta > 0 ? 1 : 0);
+            } else if (index < 0 && state.open) {
+                return state;
+            }
             const next =
                 state.rows[
                     Math.max(
@@ -229,18 +295,30 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
                 ...state,
                 selected: next.thread,
                 open: state.open ? next.thread : null,
+                away: null,
+                lost: null,
                 info: false,
                 fresh: [],
             };
         }
-        case "open":
+        case "open": {
+            // Keep the chosen row under a conversation from outside the list
+            const known =
+                (state.lost !== null && action.thread === state.selected) ||
+                state.rows.some((row) => row?.thread === action.thread);
             return {
                 ...state,
                 open: action.thread,
-                selected: action.thread ?? state.selected,
+                away: known ? null : action.thread,
+                lost:
+                    known && action.thread !== state.selected
+                        ? null
+                        : state.lost,
+                selected: (known && action.thread) || state.selected,
                 info: action.thread === state.open ? state.info : false,
                 fresh: [],
             };
+        }
         case "info":
             return { ...state, info: action.on };
         case "counts":
@@ -266,7 +344,7 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
                 (thread) => thread && threads.has(thread),
             );
             let next = state.selected;
-            if (moving && state.selected) {
+            if (state.selected && threads.has(state.selected)) {
                 // Put the row below in the place of the one that leaves, or else the one above
                 const rest = state.rows.filter(
                     (row) =>
@@ -275,6 +353,12 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
                         row.thread === state.selected,
                 );
                 next = neighbourOf(rest, state.selected);
+                if (!next && state.lost !== null) {
+                    next =
+                        rest[state.lost]?.thread ??
+                        rest[state.lost - 1]?.thread ??
+                        null;
+                }
             }
             return {
                 ...state,
@@ -284,10 +368,11 @@ export function mailReducer(state: MailState, action: MailAction): MailState {
                 selected: next,
                 open:
                     state.open && threads.has(state.open)
-                        ? action.keepOpen
+                        ? action.keepOpen && state.open !== state.away
                             ? next
                             : null
                         : state.open,
+                lost: moving ? null : state.lost,
                 info: moving ? false : state.info,
                 fresh: [],
             };

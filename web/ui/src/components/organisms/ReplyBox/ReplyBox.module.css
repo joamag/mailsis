@@ -102,8 +102,21 @@
 }
 
 .who {
+    max-height: 120px;
+    overflow: auto;
     color: var(--text-quiet);
     font-size: 14.5px;
+    overflow-wrap: anywhere;
+}
+
+.warning {
+    padding: 0 8px;
+    overflow-wrap: anywhere;
+}
+
+/* Keep the text beside its icon, as narrow as the box gets on a phone. */
+.warning p span {
+    flex-basis: 140px;
 }
 
 .to {

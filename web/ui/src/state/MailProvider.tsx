@@ -32,6 +32,20 @@ import { useToast } from "./ToastProvider";
  */
 const KEPT = 40;
 
+/**
+ * Rows around the conversation that shows whose pages are asked for ahead,
+ * for the next and the previous one to be there.
+ */
+const AROUND = 10;
+
+/**
+ * How long the stream of events that was closed for good waits to be opened
+ * again, in milliseconds: this long at first, twice as long each time it
+ * fails, and never longer than the longest.
+ */
+export const EVENTS_RETRY = 2000;
+export const EVENTS_LONGEST = 60 * 1000;
+
 type Mailing = {
     state: MailState;
     /**
@@ -60,7 +74,8 @@ type Mailing = {
      */
     step: (delta: number) => void;
     /**
-     * Asks for the rows of the list between two positions, as they come into view.
+     * Asks for the rows of the list between two positions, as they come
+     * into view, that haven't come or may have changed since.
      */
     need: (from: number, to: number) => void;
     toggleInfo: () => void;
@@ -105,11 +120,15 @@ export function MailProvider({ children }: Props) {
     const [push, setPush] = useState(0);
     const { view } = usePreferences();
     const narrow = useNarrow();
-    const { signOut } = useSession();
+    const { expire } = useSession();
     const { tell } = useToast();
     const latest = useRef(state);
     const read = useRef(views);
-    const asked = useRef(new Set<string>());
+    const flying = useRef(new Set<number>());
+    const came = useRef(new Set<number>());
+    const refreshes = useRef(0);
+    const moves = useRef({ count: 0, open: 0, behind: false });
+    const again = useRef(() => {});
     const loading = useRef(new Map<string, number>());
     const pushes = useRef(0);
     const marked = useRef<string | null>(null);
@@ -147,18 +166,18 @@ export function MailProvider({ children }: Props) {
     );
 
     /**
-     * Handles a refusal of the server: a session that ended signs out, and
-     * anything else is told with a word.
+     * Handles a refusal of the server: a session that ended goes back to
+     * the sign-in, and anything else is told with a word.
      */
     const refused = useCallback(
         (failure: unknown, text?: string) => {
             if (failure instanceof ApiError && failure.status === 401) {
-                signOut();
+                expire();
                 return;
             }
             if (text) tell({ text });
         },
-        [signOut, tell],
+        [expire, tell],
     );
 
     const recount = useCallback(() => {
@@ -169,26 +188,161 @@ export function MailProvider({ children }: Props) {
     }, [refused, send]);
 
     /**
-     * Keeps as asked for only the pages whose rows are all there, as rows
-     * rebuilt, taken out or put back leave holes in pages that came before,
-     * which are then asked for again as they come into view.
+     * Keeps as read only the pages whose rows are all there, as rows taken
+     * out, put back or brought by another page leave holes in pages that
+     * came before, which are then asked for again as they come into view.
      */
-    const present = useCallback((rows: MailState["rows"]) => {
-        const key = placeKey(latest.current.place);
-        const full = new Set<string>();
-        for (let offset = 0; offset < rows.length; offset += PAGE_SIZE) {
-            const slice = rows.slice(offset, offset + PAGE_SIZE);
-            if (slice.every(Boolean)) full.add(`${key}@${offset}`);
+    const present = useCallback(() => {
+        const { rows } = latest.current;
+        for (const offset of came.current) {
+            const page = rows.slice(offset, offset + PAGE_SIZE);
+            if (page.some((row) => !row)) came.current.delete(offset);
         }
-        asked.current = full;
     }, []);
 
     /**
+     * Asks for the first page again, bringing in what changed on the server.
+     * The rows past it stay until their pages are read again, as they come
+     * into view.
+     */
+    const refresh = useCallback(() => {
+        const { place } = latest.current;
+        const visit = flying.current;
+        const key = placeKey(place);
+        const asOf = moves.current.count;
+        api.conversations({
+            ...listQuery(place),
+            offset: 0,
+            limit: PAGE_SIZE,
+        }).then(
+            (page) => {
+                if (flying.current !== visit) return;
+                // Leave out an answer that may be from before a move, as it
+                // would bring its row back, and ask again once the moves end
+                const { count, open } = moves.current;
+                if (open || count !== asOf) {
+                    moves.current.behind = true;
+                    if (!open) again.current();
+                    return;
+                }
+                // Slide new mail in, and draw the rest at once
+                const next = mailReducer(latest.current, {
+                    type: "refresh",
+                    key,
+                    page,
+                });
+                came.current = new Set([0]);
+                refreshes.current += 1;
+                const change = () => send({ type: "draw", state: next });
+                if (!next.fresh.length) return change();
+                transition(change, { move: "arrive" });
+            },
+            (failure) => refused(failure),
+        );
+    }, [refused, send]);
+
+    // Know how to ask for the list again when an answer was left out for a move
+    useLayoutEffect(() => {
+        again.current = () => {
+            if (!moves.current.behind) return;
+            moves.current.behind = false;
+            refresh();
+        };
+    }, [refresh]);
+
+    /**
+     * Counts a move from when it shows until the server answers it, as what
+     * was asked for in between may tell the list as it was before.
+     */
+    const follow = useCallback(<T,>(moving: Promise<T>): Promise<T> => {
+        moves.current.count += 1;
+        moves.current.open += 1;
+        const settle = () => {
+            moves.current.count += 1;
+            moves.current.open -= 1;
+            if (!moves.current.open) again.current();
+        };
+        moving.then(settle, settle);
+        return moving;
+    }, []);
+
+    /**
+     * Asks for a page of the place, unless it is on its way.
+     */
+    const ask = useCallback(
+        (offset: number) => {
+            const { place } = latest.current;
+            const visit = flying.current;
+            const key = placeKey(place);
+            const asOf = moves.current.count;
+            const since = refreshes.current;
+            if (visit.has(offset)) return;
+            visit.add(offset);
+            api.conversations({
+                ...listQuery(place),
+                offset,
+                limit: PAGE_SIZE,
+            }).then(
+                (page) => {
+                    visit.delete(offset);
+                    if (flying.current !== visit) return;
+                    const { count, open } = moves.current;
+                    const late = open > 0 || count !== asOf;
+                    // Show the first rows of a place even when they may be
+                    // from before a move, until they are read again
+                    if (!late || !latest.current.ready) {
+                        send({ type: "page", key, offset, page });
+                        present();
+                        if (since === refreshes.current) {
+                            came.current.add(offset);
+                        }
+                    }
+                    if (!late) return;
+                    moves.current.behind = true;
+                    if (!open) again.current();
+                },
+                (failure) => {
+                    visit.delete(offset);
+                    refused(
+                        failure,
+                        offset ? undefined : messages.mail.unreachable,
+                    );
+                },
+            );
+        },
+        [present, refused, send],
+    );
+
+    /**
+     * Asks for the pages of the rows between two positions that haven't
+     * come, or may have changed since they did.
+     */
+    const need = useCallback(
+        (from: number, to: number) => {
+            const { rows } = latest.current;
+            const first = Math.floor(Math.max(0, from) / PAGE_SIZE) * PAGE_SIZE;
+            for (
+                let offset = first;
+                offset <= to && offset < rows.length;
+                offset += PAGE_SIZE
+            ) {
+                if (!came.current.has(offset)) ask(offset);
+            }
+        },
+        [ask],
+    );
+
+    /**
      * Changes the flags of the emails of a conversation as they were read,
-     * for one that has no row in the list to tell them.
+     * those of the trash or the others, for one that has no row in the list
+     * to tell them.
      */
     const touch = useCallback(
-        (thread: string, change: { seen?: boolean; starred?: boolean }) =>
+        (
+            thread: string,
+            change: { seen?: boolean; starred?: boolean },
+            from?: Folder,
+        ) =>
             setViews((kept) => {
                 const next = { ...kept };
                 for (const [key, each] of Object.entries(kept)) {
@@ -198,7 +352,11 @@ export function MailProvider({ children }: Props) {
                         conversation: {
                             ...each.conversation,
                             messages: each.conversation.messages.map(
-                                (message) => ({ ...message, ...change }),
+                                (message) =>
+                                    (message.folder === "trash") ===
+                                    (from === "trash")
+                                        ? { ...message, ...change }
+                                        : message,
                             ),
                         },
                     };
@@ -210,66 +368,64 @@ export function MailProvider({ children }: Props) {
 
     // Ask for the first page of a place, and the counts, as it is reached
     useEffect(() => {
-        const key = placeKey(state.place);
-        asked.current = new Set([`${key}@0`]);
-        api.conversations({
-            ...listQuery(state.place),
-            offset: 0,
-            limit: PAGE_SIZE,
-        }).then(
-            (page) => send({ type: "page", key, offset: 0, page }),
-            (failure) => refused(failure, messages.mail.unreachable),
-        );
+        flying.current = new Set();
+        came.current = new Set();
+        ask(0);
         recount();
-    }, [state.place, recount, refused, send]);
+    }, [state.place, ask, recount]);
 
     /**
      * Brings in what changed on the server: the first page of the list and
      * the counts, and the conversations read, once they show again.
      */
     const update = useCallback(() => {
-        const place = latest.current.place;
-        const key = placeKey(place);
-        api.conversations({
-            ...listQuery(place),
-            offset: 0,
-            limit: PAGE_SIZE,
-        }).then(
-            (page) => {
-                // Slide new mail in, and draw the rest at once
-                const next = mailReducer(latest.current, {
-                    type: "refresh",
-                    key,
-                    page,
-                });
-                present(next.rows);
-                const change = () => send({ type: "draw", state: next });
-                if (!next.fresh.length) return change();
-                transition(change, { move: "arrive" });
-            },
-            (failure) => refused(failure),
-        );
+        refresh();
         recount();
         // Read again the conversations that show, as where a sent email
         // stands, keeping what shows until they come
         loading.current.clear();
         pushes.current += 1;
         setPush(pushes.current);
-    }, [present, recount, refused, send]);
+    }, [recount, refresh]);
 
     // Listen to the new email the server pushes, which comes in at the top
     useEffect(() => {
         if (typeof EventSource === "undefined") return;
-        const source = new EventSource("/api/events");
-        let opened = false;
-        source.addEventListener("mail", update);
-        // Catch up with what was pushed while the stream was away
-        source.addEventListener("open", () => {
-            if (opened) update();
-            opened = true;
-        });
-        return () => source.close();
-    }, [update]);
+        let source: EventSource;
+        let timer: number;
+        let tries = 0;
+        let missed = false;
+        const listen = () => {
+            source = new EventSource("/api/events");
+            source.addEventListener("mail", update);
+            // Catch up with what was pushed while the stream was away
+            source.addEventListener("open", () => {
+                if (missed) update();
+                missed = true;
+                tries = 0;
+            });
+            // Open it again when it is closed for good, as by an answer other
+            // than 200, which the browser doesn't try again by itself. Ask
+            // for the counts too, as only they tell that the session ended
+            source.addEventListener("error", () => {
+                if (source.readyState !== EventSource.CLOSED) return;
+                missed = true;
+                timer = window.setTimeout(
+                    () => {
+                        recount();
+                        listen();
+                    },
+                    Math.min(EVENTS_RETRY * 2 ** tries, EVENTS_LONGEST),
+                );
+                tries += 1;
+            });
+        };
+        listen();
+        return () => {
+            window.clearTimeout(timer);
+            source.close();
+        };
+    }, [recount, update]);
 
     // Read ahead of time the conversation that shows, or the chosen one,
     // and its neighbours, so that one opens with its email there
@@ -325,6 +481,14 @@ export function MailProvider({ children }: Props) {
         }
     }, [anchor, trash, views, push, refused]);
 
+    // Read again the page of the conversation that shows, and those around
+    // it, which the list doesn't ask for while it is hidden
+    useEffect(() => {
+        if (!current) return;
+        const index = state.rows.findIndex((row) => row?.thread === current);
+        if (index >= 0) need(index - AROUND, index + AROUND);
+    }, [current, state.rows, need]);
+
     /**
      * Marks a conversation as read, when it is unread, from its row in the
      * list or else from its emails, telling whether either told.
@@ -335,6 +499,7 @@ export function MailProvider({ children }: Props) {
                 (each) => each?.thread === thread,
             );
             const trashed = latest.current.place.folder === "trash";
+            const from = flagged(latest.current, thread);
             const emails =
                 read.current[viewKey(thread, trashed)]?.conversation.messages;
             if (!row && !emails) return false;
@@ -349,8 +514,8 @@ export function MailProvider({ children }: Props) {
                     change: { unread: false },
                 });
             }
-            touch(thread, { seen: true });
-            api.updateConversations([thread], { seen: true }).then(
+            touch(thread, { seen: true }, from);
+            api.updateConversations([thread], { from, seen: true }).then(
                 recount,
                 (failure) => refused(failure),
             );
@@ -385,12 +550,14 @@ export function MailProvider({ children }: Props) {
         /**
          * Puts back a conversation taken out of the list, where it was, and
          * shows it again where it showed, when the server didn't move it.
+         * One that had left the list by itself has nowhere to go back to.
          */
         const putBack = (before: MailState, thread: string) => {
             const index = before.rows.findIndex(
                 (row) => row?.thread === thread,
             );
             const row = before.rows[index];
+            if (!row && before.away !== thread) return;
             send({
                 type: "putBack",
                 key: placeKey(before.place),
@@ -398,7 +565,7 @@ export function MailProvider({ children }: Props) {
                 selected: before.selected === thread ? thread : null,
                 open: before.open === thread ? thread : null,
             });
-            present(latest.current.rows);
+            present();
         };
 
         /**
@@ -412,9 +579,9 @@ export function MailProvider({ children }: Props) {
             const chosen = target(thread);
             if (!chosen) return;
             const before = latest.current;
-            // Move a conversation away from the list from every folder
+            // Move one opened from outside the list from every folder
             const from =
-                before.place.query || !rowOf(chosen)
+                before.place.query || outside(latest.current, chosen)
                     ? undefined
                     : before.place.folder;
             const back = from === folder;
@@ -424,8 +591,10 @@ export function MailProvider({ children }: Props) {
                 threads: [chosen],
                 keepOpen: shown !== "list",
             });
-            present(latest.current.rows);
-            api.updateConversations([chosen], { from, folder: to }).then(
+            present();
+            follow(
+                api.updateConversations([chosen], { from, folder: to }),
+            ).then(
                 ({ ids, folders }) => {
                     recount();
                     if (!ids.length) return putBack(before, chosen);
@@ -445,9 +614,11 @@ export function MailProvider({ children }: Props) {
                                     id,
                                 ]);
                             }
-                            Promise.all(
-                                [...groups].map(([folder, each]) =>
-                                    api.update(each, { folder }),
+                            follow(
+                                Promise.all(
+                                    [...groups].map(([folder, each]) =>
+                                        api.update(each, { folder }),
+                                    ),
                                 ),
                             ).then(recount, (failure) =>
                                 refused(failure, messages.mail.undoFailed),
@@ -473,6 +644,7 @@ export function MailProvider({ children }: Props) {
             const chosen = target(thread);
             if (!chosen) return;
             const row = rowOf(chosen);
+            const from = flagged(latest.current, chosen);
             const emails = emailsOf(chosen);
             if (!row && !emails.length) return;
             const was = row
@@ -491,12 +663,15 @@ export function MailProvider({ children }: Props) {
                 touch(
                     chosen,
                     name === "unread" ? { seen: !on } : { starred: on },
+                    from,
                 );
             };
             apply(!was);
             api.updateConversations(
                 [chosen],
-                name === "unread" ? { seen: was } : { starred: !was },
+                name === "unread"
+                    ? { from, seen: was }
+                    : { from, starred: !was },
             ).then(
                 () => {
                     if (name === "unread") recount();
@@ -516,36 +691,7 @@ export function MailProvider({ children }: Props) {
             select: (thread) => send({ type: "select", thread }),
             open: (thread) => send({ type: "open", thread }),
             step: (delta) => send({ type: "step", delta }),
-            need: (from, to) => {
-                const { place, rows } = latest.current;
-                const key = placeKey(place);
-                const first =
-                    Math.floor(Math.max(0, from) / PAGE_SIZE) * PAGE_SIZE;
-                for (
-                    let offset = first;
-                    offset <= to && offset < rows.length;
-                    offset += PAGE_SIZE
-                ) {
-                    const name = `${key}@${offset}`;
-                    if (asked.current.has(name)) continue;
-                    const missing = rows
-                        .slice(offset, offset + PAGE_SIZE)
-                        .some((row) => !row);
-                    if (!missing && rows.length >= offset + PAGE_SIZE) continue;
-                    asked.current.add(name);
-                    api.conversations({
-                        ...listQuery(place),
-                        offset,
-                        limit: PAGE_SIZE,
-                    }).then(
-                        (page) => send({ type: "page", key, offset, page }),
-                        (failure) => {
-                            asked.current.delete(name);
-                            refused(failure);
-                        },
-                    );
-                }
-            },
+            need,
             toggleInfo: () => send({ type: "info", on: !latest.current.info }),
             archive: (thread) =>
                 move(thread, "archive", messages.mail.archived),
@@ -558,7 +704,7 @@ export function MailProvider({ children }: Props) {
                 if (
                     latest.current.place.folder !== "trash" ||
                     latest.current.place.query ||
-                    !rowOf(chosen)
+                    outside(latest.current, chosen)
                 ) {
                     return move(chosen, "trash", messages.mail.trashed);
                 }
@@ -568,8 +714,8 @@ export function MailProvider({ children }: Props) {
                     threads: [chosen],
                     keepOpen: shown !== "list",
                 });
-                present(latest.current.rows);
-                api.removeConversations([chosen]).then(
+                present();
+                follow(api.removeConversations([chosen])).then(
                     ({ deleted }) => {
                         recount();
                         if (!deleted) return putBack(before, chosen);
@@ -633,6 +779,8 @@ export function MailProvider({ children }: Props) {
         showing,
         send,
         present,
+        follow,
+        need,
         touch,
         recount,
         refused,
@@ -641,6 +789,24 @@ export function MailProvider({ children }: Props) {
 
     return <MailContext value={mailing}>{children}</MailContext>;
 }
+
+/**
+ * Tells whether a conversation was opened from outside the list, whose
+ * emails may be in any folder.
+ */
+const outside = ({ rows, away }: MailState, thread: string) =>
+    away === thread && !rows.some((row) => row?.thread === thread);
+
+/**
+ * The folder whose emails a flag changes: the trash, for a conversation it
+ * lists, and otherwise none, which stands for every other folder.
+ */
+const flagged = (state: MailState, thread: string) =>
+    state.place.folder === "trash" &&
+    !state.place.query &&
+    !outside(state, thread)
+        ? "trash"
+        : undefined;
 
 /**
  * Names a conversation as it was read, from the trash or not, which shows

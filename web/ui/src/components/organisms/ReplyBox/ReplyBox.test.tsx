@@ -26,6 +26,8 @@ const renderBox = (
     draft?: Draft,
     others = ["Sofia Marchetti"],
     invalid = false,
+    to = ["Tomás Reis"],
+    sender?: string,
 ) => {
     const props = {
         onReply: vi.fn(),
@@ -37,7 +39,8 @@ const renderBox = (
     const view = render(
         <ReplyBox
             me={ME}
-            who="Tomás Reis"
+            to={to}
+            sender={sender}
             others={others}
             draft={draft}
             invalid={invalid}
@@ -117,6 +120,54 @@ describe("ReplyBox", () => {
                 "To Tomás Reis, Cc Sofia Marchetti and Ravi Menon",
             ),
         ).toBeInTheDocument();
+    });
+
+    it("names everyone a reply goes to, folded and open", () => {
+        const all = ["Bo", "Cy", "di@b.example"];
+        const { unmount } = renderBox(undefined, [], false, all);
+        expect(
+            screen.getByRole("button", {
+                name: /Reply to Bo, Cy and di@b\.example/,
+            }),
+        ).toBeInTheDocument();
+        unmount();
+
+        renderBox(reply(), [], false, all);
+        expect(
+            screen.getByText("To Bo, Cy and di@b.example"),
+        ).toBeInTheDocument();
+    });
+
+    it("warns that a reply goes to another address than the sender's, as the box takes the cursor", () => {
+        const to = ["Ana Costa <ana@evil.example>", "copy@evil.example"];
+        renderBox(reply(), [], false, to, "ana@corp.example");
+
+        const warning =
+            "Replies go to another address than the sender's, ana@corp.example.";
+        expect(screen.getByRole("note")).toHaveTextContent(warning);
+        const body = screen.getByRole("textbox", { name: "Reply" });
+        expect(body).toHaveFocus();
+        expect(body).toHaveAccessibleDescription(
+            `To Ana Costa <ana@evil.example> and copy@evil.example ${warning}`,
+        );
+    });
+
+    it("warns of nothing in a forward, nor when a reply goes to the sender", () => {
+        const { unmount } = renderBox(reply());
+        expect(screen.queryByRole("note")).toBeNull();
+        expect(
+            screen.getByRole("textbox", { name: "Reply" }),
+        ).toHaveAccessibleDescription("To Tomás Reis");
+        unmount();
+
+        renderBox(
+            reply({ mode: "forward", to: "" }),
+            [],
+            false,
+            ["copy@evil.example"],
+            "ana@corp.example",
+        );
+        expect(screen.queryByRole("note")).toBeNull();
     });
 
     it("leaves Reply all out of the switch when there is nobody else", () => {
@@ -213,7 +264,7 @@ describe("ReplyBox", () => {
         rerender(
             <ReplyBox
                 me={ME}
-                who="Tomás Reis"
+                to={["Tomás Reis"]}
                 others={[]}
                 draft={reply({ body: "Fish." })}
                 invalid={false}
@@ -234,7 +285,7 @@ describe("ReplyBox", () => {
             <ReplyBox
                 ref={ref}
                 me={ME}
-                who="Tomás Reis"
+                to={["Tomás Reis"]}
                 others={[]}
                 draft={reply()}
                 invalid={false}

@@ -1,5 +1,6 @@
 import {
     act,
+    cleanup,
     render,
     renderHook,
     screen,
@@ -20,6 +21,7 @@ import {
     PENDING_TIME,
     SAVE_REST,
     SAVE_RETRY,
+    UNDO_REST,
     useDraft,
     whomOf,
 } from "./DraftProvider";
@@ -27,12 +29,13 @@ import { MailProvider, useMail } from "./MailProvider";
 import { move } from "./motion";
 import { PreferencesProvider } from "./PreferencesProvider";
 import { SessionProvider, useSession } from "./SessionProvider";
-import { ToastProvider, useToast } from "./ToastProvider";
+import { TOAST_TIME, ToastProvider, useToast } from "./ToastProvider";
 
 const kept: {
     drafting?: ReturnType<typeof useDraft>;
     mail?: ReturnType<typeof useMail>;
     toast?: ReturnType<typeof useToast>;
+    session?: ReturnType<typeof useSession>;
 } = {};
 
 /**
@@ -128,11 +131,15 @@ const server = (routes: Routes = {}) =>
     });
 
 /**
- * Holds the mailbox back until the user is signed in, as the app does.
+ * Holds the mailbox back until the user is signed in, as the app does,
+ * keeping the session for the test to act on.
  */
 function SignedIn({ children }: { children: ReactNode }) {
-    const { status } = useSession();
-    return status === "signedIn" ? children : <p>{status}</p>;
+    const session = useSession();
+    useLayoutEffect(() => {
+        kept.session = session;
+    });
+    return session.status === "signedIn" ? children : <p>{session.status}</p>;
 }
 
 /**
@@ -140,7 +147,7 @@ function SignedIn({ children }: { children: ReactNode }) {
  * draft kept on the server asked for.
  */
 const ready = async () => {
-    render(
+    const view = render(
         <SessionProvider>
             <SignedIn>
                 <PreferencesProvider>
@@ -156,6 +163,7 @@ const ready = async () => {
         </SessionProvider>,
     );
     await waitFor(() => expect(text("current")).toBe("a"));
+    return view;
 };
 
 /**
@@ -196,6 +204,17 @@ describe("whomOf", () => {
             "ravi@example.com",
         );
         expect(whomOf(emptyDraft())).toBe("");
+    });
+
+    it("counts once a person named twice", () => {
+        expect(
+            whomOf(
+                emptyDraft({
+                    to: "Bo <bo@b.example>, cy@b.example",
+                    cc: "BO@b.example",
+                }),
+            ),
+        ).toBe("Bo and 1 more");
     });
 });
 
@@ -308,6 +327,217 @@ describe("DraftProvider", () => {
 
         // Don't save the same draft again once saved
         expect(made(requests, "PUT", "/api/draft")).toHaveLength(3);
+    });
+
+    it("leaves the server to drop the draft it sends, and saves it again with an Undo at once", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const requests = server();
+        await ready();
+        typed();
+        act(() => kept.drafting!.change({ to: "ravi@example.com" }));
+        await act(async () => vi.advanceTimersByTime(SAVE_REST));
+        expect(made(requests, "PUT", "/api/draft")).toHaveLength(1);
+
+        act(() => void kept.drafting!.send());
+        await waitFor(() => expect(text("toast")).toMatch(/^Sent to/));
+        act(() => kept.toast!.toast!.undo!());
+        await act(async () => vi.advanceTimersByTime(SAVE_REST));
+
+        const saves = made(requests, "PUT", "/api/draft");
+        expect(saves).toHaveLength(2);
+        expect(saves[1].body).toEqual(saves[0].body);
+
+        act(() => void kept.drafting!.send());
+        await waitFor(() => expect(text("toast")).toMatch(/^Sent to/));
+        await act(async () => vi.advanceTimersByTime(SAVE_REST * 2));
+
+        expect(made(requests, "DELETE", "/api/draft")).toEqual([]);
+        expect(made(requests, "PUT", "/api/draft")).toHaveLength(2);
+    });
+
+    it("leaves the draft on the server while the one it sends is on its way, and when it is refused", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        let answer: (value: [number, unknown]) => void = () => {};
+        const requests = server({
+            "POST /api/send": () =>
+                new Promise((resolve) => (answer = resolve)),
+        });
+        await ready();
+        typed();
+        act(() => kept.drafting!.change({ to: "ravi@example.com" }));
+        await act(async () => vi.advanceTimersByTime(SAVE_REST));
+
+        act(() => void kept.drafting!.send());
+        await act(async () => vi.advanceTimersByTime(SAVE_REST * 2));
+        await act(async () => answer([500, { error: "database" }]));
+        await act(async () => vi.advanceTimersByTime(SAVE_REST * 2));
+
+        expect(text("draft")).toMatch(/Fish for everyone/);
+        expect(made(requests, "DELETE", "/api/draft")).toEqual([]);
+        expect(made(requests, "PUT", "/api/draft")).toHaveLength(1);
+    });
+
+    it("saves again a draft started as another was being sent, which the server may have dropped", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        let answer: (value: [number, unknown]) => void = () => {};
+        const requests = server({
+            "POST /api/send": () =>
+                new Promise((resolve) => (answer = resolve)),
+        });
+        await ready();
+        typed("One.");
+        act(() => kept.drafting!.change({ to: "ravi@example.com" }));
+        act(() => void kept.drafting!.send());
+
+        typed("Two.");
+        await act(async () => vi.advanceTimersByTime(SAVE_REST));
+        expect(made(requests, "PUT", "/api/draft")).toHaveLength(1);
+        await act(async () =>
+            answer([200, { id: "sent-1", send_at: 0, wait: 6000 }]),
+        );
+        await act(async () => vi.advanceTimersByTime(SAVE_REST));
+
+        const saves = made(requests, "PUT", "/api/draft");
+        expect(saves).toHaveLength(2);
+        expect(saves[1].body).toMatchObject({ body: "Two." });
+
+        // Drop on the server one that was discarded meanwhile too
+        act(() => kept.drafting!.discard());
+        await act(async () => vi.advanceTimersByTime(SAVE_REST));
+        expect(made(requests, "DELETE", "/api/draft")).toHaveLength(1);
+    });
+
+    it("sends the draft only once the save on its way ended, which would bring it back", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        let answer: (value: [number, unknown]) => void = () => {};
+        const requests = server({
+            "PUT /api/draft": () =>
+                new Promise((resolve) => (answer = resolve)),
+        });
+        await ready();
+        typed();
+        act(() => kept.drafting!.change({ to: "ravi@example.com" }));
+        await act(async () => vi.advanceTimersByTime(SAVE_REST));
+
+        act(() => void kept.drafting!.send());
+        await act(async () => undefined);
+        expect(made(requests, "POST", "/api/send")).toEqual([]);
+        await act(async () => answer([200, {}]));
+
+        expect(made(requests, "POST", "/api/send")).toHaveLength(1);
+        await waitFor(() => expect(text("toast")).toMatch(/^Sent to/));
+        await act(async () => vi.advanceTimersByTime(SAVE_REST));
+        expect(made(requests, "DELETE", "/api/draft")).toEqual([]);
+    });
+
+    it.each([
+        ["saving", "PUT /api/draft"],
+        ["sending", "POST /api/send"],
+        ["attaching to", "POST /api/uploads"],
+    ])(
+        "goes to the sign-in when the session ended while %s the draft, bringing it back after",
+        async (_, route) => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            let ended = true;
+            const requests = server({
+                [route]: () =>
+                    ended ? [401, { error: "unauthorized" }] : [200, UPLOAD],
+            });
+            await ready();
+            typed();
+            act(() => kept.drafting!.change({ to: "ravi@example.com" }));
+
+            if (route.startsWith("PUT"))
+                await act(async () => vi.advanceTimersByTime(SAVE_REST));
+            else if (route.includes("send"))
+                act(() => void kept.drafting!.send());
+            else
+                act(() =>
+                    kept.drafting!.attach([new File(["menu"], "menu.pdf")]),
+                );
+            await waitFor(() =>
+                expect(screen.getByText("signedOut")).toBeInTheDocument(),
+            );
+
+            ended = false;
+            act(() => kept.session!.enter(NORA));
+            await waitFor(() => expect(text("current")).toBe("a"));
+
+            expect(text("draft")).toBe(
+                "docked new [ravi@example.com] [Fish for everyone.]",
+            );
+            expect(text("toast")).toBe("");
+            await act(async () => vi.advanceTimersByTime(SAVE_REST));
+            expect(made(requests, "PUT", "/api/draft").at(-1)?.body).toEqual(
+                expect.objectContaining({ body: "Fish for everyone." }),
+            );
+        },
+    );
+
+    it("keeps a reply not saved yet when the mailbox finds the session ended", async () => {
+        server({
+            "PATCH /api/conversations": () => [401, { error: "unauthorized" }],
+        });
+        await ready();
+        act(() => kept.drafting!.reply("reply", A));
+        act(() => kept.drafting!.change({ body: "Fish." }));
+
+        act(() => kept.mail!.toggleStar());
+        await waitFor(() =>
+            expect(screen.getByText("signedOut")).toBeInTheDocument(),
+        );
+        act(() => kept.session!.enter(NORA));
+
+        await waitFor(() =>
+            expect(text("draft")).toMatch(/^docked reply .* \[Fish\.\]$/),
+        );
+        expect(text("window")).toBe("small false");
+    });
+
+    it("never shows to another user what was being written, nor brings it back after them", async () => {
+        const requests = server({
+            "POST /api/send": () => [401, { error: "unauthorized" }],
+        });
+        await ready();
+        typed("For Nora alone.");
+        act(() => kept.drafting!.change({ to: "ravi@example.com" }));
+        act(() => void kept.drafting!.send());
+        await waitFor(() =>
+            expect(screen.getByText("signedOut")).toBeInTheDocument(),
+        );
+
+        act(() =>
+            kept.session!.enter({ ...NORA, address: "ravi@example.com" }),
+        );
+        await waitFor(() => expect(text("current")).toBe("a"));
+        expect(text("draft")).toBe("none");
+        expect(made(requests, "PUT", "/api/draft")).toEqual([]);
+
+        await act(() => kept.session!.signOut());
+        act(() => kept.session!.enter(NORA));
+        await waitFor(() => expect(text("current")).toBe("a"));
+        expect(text("draft")).toBe("none");
+    });
+
+    it("forgets what was being written when the user signs out, and once the server has it", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        server();
+        await ready();
+
+        typed("Signed out with this.");
+        await act(() => kept.session!.signOut());
+        act(() => kept.session!.enter(NORA));
+        await waitFor(() => expect(text("current")).toBe("a"));
+        expect(text("draft")).toBe("none");
+
+        typed("Saved.");
+        await act(async () => vi.advanceTimersByTime(SAVE_REST));
+        act(() => kept.session!.expire());
+        act(() => kept.session!.enter(NORA));
+        await waitFor(() => expect(text("current")).toBe("a"));
+
+        // Take the draft of the server, which another device may have changed
+        expect(text("draft")).toBe("none");
     });
 
     it("keeps a reply with text minimised when another email shows, and lets go of one without", async () => {
@@ -481,6 +711,122 @@ describe("DraftProvider", () => {
         expect(text("window")).toBe("small false");
     });
 
+    it("lets go of the files of a discarded draft once its Undo passed, and never before", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const requests = server();
+        await ready();
+        typed();
+        act(() => kept.drafting!.change({ uploads: [UPLOAD] }));
+
+        act(() => kept.drafting!.discard());
+        await act(async () => vi.advanceTimersByTime(TOAST_TIME - 100));
+        expect(kept.toast!.toast?.undo).toBeDefined();
+        expect(made(requests, "DELETE", "/api/uploads/u")).toEqual([]);
+
+        await act(async () => vi.advanceTimersByTime(UNDO_REST));
+        expect(text("toast")).toBe("");
+        expect(made(requests, "DELETE", "/api/uploads/u")).toHaveLength(1);
+    });
+
+    it("keeps the files of a draft brought back with Undo", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const requests = server();
+        const { unmount } = await ready();
+        typed();
+        act(() => kept.drafting!.change({ uploads: [UPLOAD] }));
+
+        act(() => kept.drafting!.discard());
+        act(() => kept.toast!.toast!.undo!());
+        await act(async () => vi.advanceTimersByTime(UNDO_REST * 2));
+        act(() => void window.dispatchEvent(new Event("pagehide")));
+        unmount();
+
+        expect(made(requests, "DELETE", "/api/uploads/u")).toEqual([]);
+    });
+
+    it("lets go of the files of a discarded draft that Undo couldn't bring back, or that another follows", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        const requests = server({ "DELETE /api/uploads/v": () => [200, {}] });
+        await ready();
+        typed("One.");
+        act(() => kept.drafting!.change({ uploads: [UPLOAD] }));
+        act(() => kept.drafting!.discard());
+        const undo = kept.toast!.toast!.undo!;
+        typed("Two.");
+        act(() => kept.drafting!.change({ uploads: [{ ...UPLOAD, id: "v" }] }));
+
+        act(() => undo());
+        expect(made(requests, "DELETE", "/api/uploads/u")).toEqual([]);
+        act(() => kept.drafting!.discard());
+
+        expect(made(requests, "DELETE", "/api/uploads/u")).toHaveLength(1);
+        expect(made(requests, "DELETE", "/api/uploads/v")).toEqual([]);
+        await act(async () => vi.advanceTimersByTime(UNDO_REST));
+        expect(made(requests, "DELETE", "/api/uploads/v")).toHaveLength(1);
+        expect(made(requests, "DELETE", "/api/uploads/u")).toHaveLength(1);
+    });
+
+    it.each([
+        ["the page closes", () => window.dispatchEvent(new Event("pagehide"))],
+        ["the mailbox is left", () => cleanup()],
+    ])("lets go of the files of a discarded draft as %s", async (_, leave) => {
+        const requests = server();
+        await ready();
+        typed();
+        act(() => kept.drafting!.change({ uploads: [UPLOAD] }));
+        act(() => kept.drafting!.discard());
+
+        act(() => void leave());
+
+        expect(made(requests, "DELETE", "/api/uploads/u")).toHaveLength(1);
+    });
+
+    it("keeps the files of a discarded draft when the page may come back as it is", async () => {
+        const requests = server();
+        await ready();
+        typed();
+        act(() => kept.drafting!.change({ uploads: [UPLOAD] }));
+        act(() => kept.drafting!.discard());
+
+        act(
+            () =>
+                void window.dispatchEvent(
+                    Object.assign(new Event("pagehide"), { persisted: true }),
+                ),
+        );
+
+        expect(made(requests, "DELETE", "/api/uploads/u")).toEqual([]);
+    });
+
+    it("brings back with Undo a file that came once the draft was discarded, or lets go of it after", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        let answer: (value: [number, unknown]) => void = () => {};
+        const requests = server({
+            "POST /api/uploads": () =>
+                new Promise((resolve) => (answer = resolve)),
+        });
+        await ready();
+        typed();
+        const attach = () =>
+            act(() => kept.drafting!.attach([new File(["menu"], "menu.pdf")]));
+
+        attach();
+        act(() => kept.drafting!.discard());
+        await act(async () => answer([200, UPLOAD]));
+        act(() => kept.toast!.toast!.undo!());
+
+        expect(kept.drafting!.state.draft?.uploads).toEqual([UPLOAD]);
+        expect(made(requests, "DELETE", "/api/uploads/u")).toEqual([]);
+
+        attach();
+        act(() => kept.drafting!.discard());
+        await act(async () => answer([200, { ...UPLOAD, id: "v" }]));
+        await act(async () => vi.advanceTimersByTime(UNDO_REST));
+
+        expect(made(requests, "DELETE", "/api/uploads/u")).toHaveLength(1);
+        expect(made(requests, "DELETE", "/api/uploads/v")).toHaveLength(1);
+    });
+
     it("keeps the newer draft when Undo would bring back a discarded one", async () => {
         server();
         await ready();
@@ -583,6 +929,29 @@ describe("DraftProvider", () => {
             expect(text("toast")).toBe("Sent to Tomás Reis and 2 more"),
         );
         expect(text("pending")).toBe("sent-1@a");
+    });
+
+    it("sends once to someone named twice, in the first field that names them", async () => {
+        const requests = server();
+        await ready();
+
+        act(() =>
+            kept.drafting!.compose({
+                to: "Bo <bo@b.example>, cy@b.example, BO@B.example",
+                cc: "Cy <cy@b.example>, di@b.example",
+                bcc: "Di@b.example, ed@b.example",
+            }),
+        );
+        act(() => void kept.drafting!.send());
+
+        expect(made(requests, "POST", "/api/send")[0].body).toMatchObject({
+            to: ["Bo <bo@b.example>", "cy@b.example"],
+            cc: ["di@b.example"],
+            bcc: ["ed@b.example"],
+        });
+        await waitFor(() =>
+            expect(text("toast")).toBe("Sent to Bo and 3 more"),
+        );
     });
 
     it("offers Undo for as long as the server holds the email, and not once it left", async () => {

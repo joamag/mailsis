@@ -211,14 +211,26 @@ export const messages = {
             label: "Delivery details",
             title: "How it got here",
             received: "Received",
-            receivedText: (port: number | null, encrypted: boolean) =>
-                [
-                    "SMTP",
+            /**
+             * How an email reached Mailsis: over SMTP, or from the web
+             * interface it was written in.
+             */
+            receivedText: (
+                protocol: string,
+                port: number | null,
+                encrypted: boolean,
+            ) => {
+                const web = protocol === "Web";
+                return [
+                    web ? "Web interface" : protocol,
                     port ? `port ${port}` : "",
-                    encrypted ? "encrypted with STARTTLS" : "not encrypted",
+                    encrypted
+                        ? `encrypted with ${web ? "HTTPS" : "STARTTLS"}`
+                        : "not encrypted",
                 ]
                     .filter(Boolean)
-                    .join(", "),
+                    .join(", ");
+            },
             unknown: "Not recorded",
             checked: "Checked",
             notChecked: "Not checked when it arrived",
@@ -313,13 +325,17 @@ export const messages = {
             forward: "Forward",
         },
         modesLabel: "Reply, reply all or forward",
-        replyTo: (name: string) => `Reply to ${name}`,
-        yours: (mode: "reply" | "all" | "forward", name: string) =>
+        replyTo: (names: string[]) => `Reply to ${and(names)}`,
+        yours: (mode: "reply" | "all" | "forward", names: string[]) =>
             mode === "forward"
                 ? "Your forward, not sent yet"
-                : `Your ${mode === "all" ? "reply all" : "reply"} to ${name}, not sent yet`,
-        toLine: (name: string, copies: string[]) =>
-            copies.length ? `To ${name}, Cc ${and(copies)}` : `To ${name}`,
+                : `Your ${mode === "all" ? "reply all" : "reply"} to ${and(names)}, not sent yet`,
+        toLine: (names: string[], copies: string[]) =>
+            copies.length
+                ? `To ${and(names)}, Cc ${and(copies)}`
+                : `To ${and(names)}`,
+        diverted: (sender: string) =>
+            `Replies go to another address than the sender's, ${sender}.`,
         forwardTo: "Who should get it?",
         placeholder: "Write your reply",
         forwardPlaceholder: "Add a note, if you like",
@@ -345,7 +361,8 @@ export const messages = {
             `To ${host}, ${encrypted ? "encrypted with STARTTLS" : "not encrypted"}`,
         /**
          * When a delivery is tried again, and until when: "Next try in 15
-         * minutes, until 25 December."
+         * minutes, until 25 December.", or that it is being tried once its
+         * time came.
          */
         nextTry: (at: number, until: number, now: number) => {
             const minutes = Math.max(1, Math.round((at - now) / 60000));
@@ -354,7 +371,8 @@ export const messages = {
                     ? `${minutes} minute${minutes === 1 ? "" : "s"}`
                     : `${Math.round(minutes / 60)} hour${Math.round(minutes / 60) === 1 ? "" : "s"}`;
             const date = new Date(until);
-            return `Next try in ${wait}, until ${date.getDate()} ${MONTHS[date.getMonth()]}.`;
+            const when = at <= now ? "Trying again now" : `Next try in ${wait}`;
+            return `${when}, until ${date.getDate()} ${MONTHS[date.getMonth()]}.`;
         },
         editAgain: "Edit and send again",
     },

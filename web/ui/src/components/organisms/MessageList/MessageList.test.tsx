@@ -204,10 +204,15 @@ describe("MessageList", () => {
         expect(onNeed).toHaveBeenCalledWith(0, expect.any(Number));
     });
 
-    it("asks for nothing when every row in view has come", () => {
-        const { onNeed } = list({ rows: many(100) });
+    it("tells the rows in view even once they came, as they may have changed, and none without rows", () => {
+        const { onNeed, scroller, unmount } = list({ rows: many(100) });
+        expect(onNeed).toHaveBeenCalledWith(0, 27);
 
-        expect(onNeed).not.toHaveBeenCalled();
+        fireEvent.scroll(scroller, { target: { scrollTop: 50 * 44 } });
+        expect(onNeed).toHaveBeenLastCalledWith(41, 77);
+
+        unmount();
+        expect(list({ rows: [] }).onNeed).not.toHaveBeenCalled();
     });
 
     it("moves one highlight to the chosen row", () => {

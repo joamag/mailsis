@@ -12,11 +12,15 @@ import {
     emptyDraft,
     initialDraft,
     nameOf,
+    divertedOf,
+    fullOf,
+    onceOf,
     othersOf,
     peopleOf,
     prefixed,
     quoteOf,
     recipients,
+    recipientsOf,
     repliedOf,
     replyDraft,
     valid,
@@ -171,6 +175,33 @@ describe("nameOf", () => {
     });
 });
 
+describe("fullOf", () => {
+    it("names a person with their address, or by it alone", () => {
+        expect(fullOf(SOFIA)).toBe("Sofia Marchetti <sofia@example.com>");
+        expect(fullOf({ name: "", address: "a@b.c" })).toBe("a@b.c");
+    });
+
+    it("leaves out what would turn the address around in a name", () => {
+        expect(
+            fullOf({
+                name: "Ana\u202E\u2066 Costa",
+                address: "ana@evil.example",
+            }),
+        ).toBe("Ana Costa <ana@evil.example>");
+    });
+});
+
+describe("onceOf", () => {
+    it("keeps each person once, whatever the case of their address, and none of those besides", () => {
+        expect(
+            onceOf([SOFIA, RAVI, { name: "", address: "SOFIA@example.com" }]),
+        ).toEqual([SOFIA, RAVI]);
+        expect(
+            onceOf([SOFIA, RAVI], [{ name: "", address: "Ravi@Example.com" }]),
+        ).toEqual([SOFIA]);
+    });
+});
+
 describe("recipients", () => {
     it("splits a field by its commas and semicolons, leaving out the blanks", () => {
         expect(recipients(" a@b.c, Ravi <ravi@example.com>; ,d@e ")).toEqual([
@@ -193,6 +224,24 @@ describe("recipients", () => {
             "c\\d@e.f",
             "g@h",
         ]);
+    });
+});
+
+describe("recipientsOf", () => {
+    it("names each address once, in the first field that has it", () => {
+        expect(
+            recipientsOf(
+                emptyDraft({
+                    to: "Bo <bo@b.example>, BO@b.example",
+                    cc: "bo@b.example, cy@b.example",
+                    bcc: "Cy <CY@b.example>",
+                }),
+            ),
+        ).toEqual({
+            to: ["Bo <bo@b.example>"],
+            cc: ["cy@b.example"],
+            bcc: [],
+        });
     });
 });
 
@@ -294,6 +343,50 @@ describe("repliedOf", () => {
 
         expect(repliedOf(alone, ME)).toEqual([alone.from]);
     });
+
+    it("answers each person once, and knows the user whatever the case of their address", () => {
+        const twice = { name: "Sofia", address: "Sofia@Example.com" };
+
+        expect(
+            repliedOf(message({ reply_to: [SOFIA, twice, RAVI] }), ME),
+        ).toEqual([SOFIA, RAVI]);
+        expect(
+            repliedOf(
+                message({
+                    from: { name: "Nora Vale", address: ME },
+                    to: [SOFIA, twice],
+                }),
+                "Nora@Example.com",
+            ),
+        ).toEqual([SOFIA]);
+    });
+});
+
+describe("divertedOf", () => {
+    const from = { name: "Ana Costa", address: "ana@corp.example" };
+
+    it("tells the replies that go to another address than the sender's", () => {
+        const evil = { name: "Ana Costa", address: "ana@evil.example" };
+
+        expect(divertedOf(message({ from, reply_to: [evil] }), ME)).toBe(true);
+        expect(divertedOf(message({ from, reply_to: [from, evil] }), ME)).toBe(
+            true,
+        );
+    });
+
+    it("doesn't tell those that go to the sender, nor those of the user's own email", () => {
+        expect(divertedOf(message({ from }), ME)).toBe(false);
+        expect(
+            divertedOf(
+                message({
+                    from,
+                    reply_to: [{ name: "", address: "ANA@corp.example" }],
+                }),
+                ME,
+            ),
+        ).toBe(false);
+        expect(divertedOf(MENU.messages[1], ME)).toBe(false);
+    });
 });
 
 describe("othersOf", () => {
@@ -310,6 +403,15 @@ describe("othersOf", () => {
         });
 
         expect(othersOf(own, ME)).toEqual([RAVI]);
+    });
+
+    it("names once someone both in To and Cc, whatever the case of their address", () => {
+        const both = message({
+            to: [{ name: "Nora Vale", address: "NORA@example.com" }, RAVI],
+            cc: [{ name: "Ravi", address: "Ravi@Example.com" }, SOFIA],
+        });
+
+        expect(othersOf(both, ME)).toEqual([RAVI, SOFIA]);
     });
 });
 

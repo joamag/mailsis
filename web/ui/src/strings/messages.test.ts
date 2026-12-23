@@ -97,11 +97,16 @@ describe("messages.mail", () => {
     });
 
     it("tells how an email was received", () => {
-        expect(messages.mail.details.receivedText(2525, true)).toBe(
+        const { receivedText } = messages.mail.details;
+        expect(receivedText("SMTP", 2525, true)).toBe(
             "SMTP, port 2525, encrypted with STARTTLS",
         );
-        expect(messages.mail.details.receivedText(null, false)).toBe(
-            "SMTP, not encrypted",
+        expect(receivedText("SMTP", null, false)).toBe("SMTP, not encrypted");
+        expect(receivedText("Web", null, true)).toBe(
+            "Web interface, encrypted with HTTPS",
+        );
+        expect(receivedText("Web", null, false)).toBe(
+            "Web interface, not encrypted",
         );
     });
 
@@ -145,21 +150,27 @@ describe("messages.compose", () => {
 
 describe("messages.reply", () => {
     it("says who a reply goes to, and that one isn't sent yet", () => {
-        expect(messages.reply.replyTo("Tomás Reis")).toBe(
+        expect(messages.reply.replyTo(["Tomás Reis"])).toBe(
             "Reply to Tomás Reis",
         );
-        expect(messages.reply.yours("reply", "Tomás Reis")).toBe(
+        expect(messages.reply.replyTo(["Bo", "Cy", "Di"])).toBe(
+            "Reply to Bo, Cy and Di",
+        );
+        expect(messages.reply.yours("reply", ["Tomás Reis"])).toBe(
             "Your reply to Tomás Reis, not sent yet",
         );
-        expect(messages.reply.yours("all", "Tomás Reis")).toBe(
+        expect(messages.reply.yours("all", ["Tomás Reis"])).toBe(
             "Your reply all to Tomás Reis, not sent yet",
         );
-        expect(messages.reply.yours("forward", "Tomás Reis")).toBe(
+        expect(messages.reply.yours("forward", ["Tomás Reis"])).toBe(
             "Your forward, not sent yet",
         );
-        expect(messages.reply.toLine("Tomás Reis", [])).toBe("To Tomás Reis");
-        expect(messages.reply.toLine("Tomás Reis", ["Sofia", "Ravi"])).toBe(
-            "To Tomás Reis, Cc Sofia and Ravi",
+        expect(messages.reply.toLine(["Tomás Reis"], [])).toBe("To Tomás Reis");
+        expect(
+            messages.reply.toLine(["Tomás Reis", "Bo"], ["Sofia", "Ravi"]),
+        ).toBe("To Tomás Reis and Bo, Cc Sofia and Ravi");
+        expect(messages.reply.diverted("ana@corp.example")).toBe(
+            "Replies go to another address than the sender's, ana@corp.example.",
         );
     });
 });
@@ -184,7 +195,7 @@ describe("messages.delivery", () => {
     });
 
     it.each([
-        [NOW - 1000, "1 minute"],
+        [NOW + 1000, "1 minute"],
         [NOW + 60 * 1000, "1 minute"],
         [NOW + 15 * 60 * 1000, "15 minutes"],
         [NOW + 59 * 60 * 1000, "59 minutes"],
@@ -195,4 +206,13 @@ describe("messages.delivery", () => {
             `Next try in ${wait}, until 23 December.`,
         );
     });
+
+    it.each([NOW, NOW - 1, NOW - 60 * 60 * 1000])(
+        "tells that a delivery whose time came is being tried: %i",
+        (at) => {
+            expect(messages.delivery.nextTry(at, UNTIL, NOW)).toBe(
+                "Trying again now, until 23 December.",
+            );
+        },
+    );
 });

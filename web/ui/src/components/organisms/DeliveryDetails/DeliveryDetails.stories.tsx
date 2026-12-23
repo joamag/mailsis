@@ -32,6 +32,17 @@ export const Failed: Story = {
 };
 
 /**
+ * An email that another user of Mailsis wrote in the web interface.
+ */
+export const Web: Story = {
+    args: {
+        message: message({
+            received: { protocol: "Web", port: null, encrypted: true },
+        }),
+    },
+};
+
+/**
  * An email stored before Mailsis recorded how it came.
  */
 export const Unrecorded: Story = {

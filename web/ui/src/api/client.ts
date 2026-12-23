@@ -69,7 +69,8 @@ async function answerOf<T>(response: Response): Promise<T> {
 
 /**
  * Sends a request to the API, as JSON, and reads its answer as JSON. A
- * change refused for its CSRF token is sent once more with a renewed one.
+ * change refused for its CSRF token is sent once more with a renewed one,
+ * and a deletion goes on even as the page closes.
  */
 async function request<T>(
     method: string,
@@ -86,6 +87,7 @@ async function request<T>(
             method,
             headers,
             credentials: "same-origin",
+            keepalive: method === "DELETE",
             body: body === undefined ? undefined : JSON.stringify(body),
         });
     } catch {
