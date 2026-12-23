@@ -751,8 +751,10 @@ async fn handle_tls_stream<A: AuthEngine + 'static>(
 /// username:password
 /// username2:password2
 /// ```
+///
+/// Without the file the server starts with no users.
 fn load_credentials(path: &str) -> std::io::Result<MemoryAuthEngine> {
-    MemoryAuthEngine::from_file(path)
+    MemoryAuthEngine::from_file_if_any(path)
 }
 
 #[cfg(test)]
@@ -1314,7 +1316,7 @@ mod tests {
 
     #[test]
     fn test_load_credentials_not_found() {
-        let result = load_credentials("/nonexistent/path.txt");
-        assert!(result.is_err());
+        let engine = load_credentials("/nonexistent/path.txt").unwrap();
+        assert!(engine.is_empty());
     }
 }

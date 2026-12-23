@@ -89,15 +89,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         error
     })?;
 
-    let auth =
-        MemoryAuthEngine::from_file(&config.smtp.auth.credentials_file).map_err(|error| {
+    let auth = MemoryAuthEngine::from_file_if_any(&config.smtp.auth.credentials_file).map_err(
+        |error| {
             error!(
                 file = %config.smtp.auth.credentials_file,
                 error = %error,
                 "Failed to load credentials"
             );
             error
-        })?;
+        },
+    )?;
 
     let mailbox_path = crate_root.join(&config.mailbox.path);
     let storage = Arc::new(FileStorageEngine::without_metadata(mailbox_path.clone()));

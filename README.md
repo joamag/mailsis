@@ -114,7 +114,7 @@ Configuration is loaded from `config.toml` by default. See `config.example.toml`
 | `smtp.host` | `127.0.0.1` | `HOST` | Address to bind |
 | `smtp.port` | `2525` | `PORT` | Port to listen on |
 | `smtp.auth_required` | `false` | | Require credentials before sending, which a single routing rule can also ask for |
-| `smtp.auth.credentials_file` | `passwords/example.txt` | | Users allowed in, one `user:password` per line |
+| `smtp.auth.credentials_file` | `passwords/example.txt` | | Users allowed in, one `user:password` per line, nobody without the file |
 
 ### Redis Routing
 
@@ -181,7 +181,7 @@ cargo run -p mailsis-imap
 
 By default, the IMAP server listens on `127.0.0.1:1430`. You can override the bind address with `HOST` and `PORT` environment variables.
 
-Authentication uses `passwords/example.txt` and messages are read from `mailbox/`. It lists the Inbox, Later, Sent, Archive and Trash folders, with the read and starred flags of the web interface.
+Authentication uses the credentials file of the SMTP server, from the same `config.toml`, and messages are read from `mailbox/`. It lists the Inbox, Later, Sent, Archive and Trash folders, with the read and starred flags of the web interface.
 
 ## Web Interface
 
@@ -219,6 +219,35 @@ npm run dev
 | `npm run test:coverage` | Runs the tests, with their coverage |
 | `npm run lint` | Lints the code |
 | `npm run storybook` | Shows every component on its own, in Storybook |
+
+## Docker
+
+The `joamag/mailsis` image, and its smaller Alpine version `joamag/mailsis:minimal`, hold the three servers. Start them on a volume they share, where the emails are kept:
+
+```bash
+docker run -d -p 2525:2525 -v mailsis:/usr/local/bin/mailbox joamag/mailsis
+docker run -d -p 1430:1430 -v mailsis:/usr/local/bin/mailbox joamag/mailsis mailsis-imap
+docker run -d -p 8080:8080 -v mailsis:/usr/local/bin/mailbox joamag/mailsis mailsis-web
+```
+
+They start without any other file, taking in emails that nobody can read yet, as the image comes with no users. Write them in a file, one `user:password` per line, and mount it in every server, along with whatever else you want to change:
+
+```bash
+docker run -d -p 1430:1430 \
+  -v mailsis:/usr/local/bin/mailbox \
+  -v ./users.txt:/usr/local/bin/passwords/example.txt:ro \
+  -v ./config.toml:/usr/local/bin/config.toml:ro \
+  joamag/mailsis mailsis-imap
+```
+
+| Path in `/usr/local/bin` | Without it | Meaning |
+| --- | --- | --- |
+| `mailbox` | A new volume for each container | The emails and their database |
+| `passwords/example.txt` | Nobody can sign in | Users allowed in |
+| `config.toml` | The defaults | The configuration, the same for the three servers |
+| `certs` | The certificate of this repository | `server.cert.pem` and `server.key.pem`, for `STARTTLS` |
+
+The servers run as the user `10001`, which has to be able to write to the folder used as `mailbox`, when it is one of the host, and to read the other files. The key of the certificate that comes with the image is public, so mount your own before using it for anything but tests.
 
 ## Examples
 
