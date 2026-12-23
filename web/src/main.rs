@@ -144,7 +144,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .web
         .trusted_proxies
         .iter()
-        .map(|proxy| proxy.parse::<IpAddr>())
+        .map(|proxy| proxy.parse().map(|address: IpAddr| address.to_canonical()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| {
             error!(error = %error, "Invalid address in web.trusted_proxies");

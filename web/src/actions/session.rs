@@ -119,12 +119,13 @@ impl FromRequestParts<SharedState> for Secure {
     }
 }
 
-/// Returns the address that the connection of a request comes from.
+/// Returns the address that the connection of a request comes from, an IPv4
+/// one written as such even when the server listens on IPv6 as well.
 fn peer(parts: &Parts) -> Option<IpAddr> {
     parts
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(address)| address.ip())
+        .map(|ConnectInfo(address)| address.ip().to_canonical())
 }
 
 /// Returns the client of a request whose connection comes from `peer`:
@@ -142,7 +143,11 @@ fn client_of(peer: IpAddr, headers: &HeaderMap, proxies: &[IpAddr]) -> IpAddr {
         .flat_map(|value| value.split(','))
         .collect();
     for address in forwarded.iter().rev() {
-        match address.trim().parse::<IpAddr>() {
+        match address
+            .trim()
+            .parse()
+            .map(|address: IpAddr| address.to_canonical())
+        {
             Ok(address) if proxies.contains(&address) => continue,
             Ok(address) => return address,
             Err(_) => return peer,
@@ -310,6 +315,21 @@ mod tests {
     }
 
     #[test]
+    fn test_peer() {
+        let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+        assert_eq!(peer(&parts), None);
+        for (address, expected) in [
+            ("[::ffff:127.0.0.1]:5000", "127.0.0.1"),
+            ("127.0.0.1:5000", "127.0.0.1"),
+            ("[::1]:5000", "::1"),
+        ] {
+            let address: SocketAddr = address.parse().unwrap();
+            parts.extensions.insert(ConnectInfo(address));
+            assert_eq!(peer(&parts), Some(expected.parse().unwrap()));
+        }
+    }
+
+    #[test]
     fn test_client_of() {
         let proxy: IpAddr = "10.0.0.1".parse().unwrap();
         let other: IpAddr = "10.0.0.2".parse().unwrap();
@@ -335,6 +355,16 @@ mod tests {
                 &[proxy, other]
             ),
             "198.51.100.7".parse::<IpAddr>().unwrap()
+        );
+
+        // An IPv4 address counts the same however the proxy writes it
+        assert_eq!(
+            client_of(
+                proxy,
+                &headers(&["::ffff:203.0.113.9, ::ffff:10.0.0.2"]),
+                &[proxy, other]
+            ),
+            "203.0.113.9".parse::<IpAddr>().unwrap()
         );
 
         // Without a client to read, the proxy is the client

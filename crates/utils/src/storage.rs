@@ -4,7 +4,14 @@
 //! [`FileStorageEngine`] (filesystem-backed) and [`MemoryStorageEngine`]
 //! (in-memory, for testing) as concrete implementations.
 
-use std::{collections::HashMap, error::Error, fmt::Display, io, path::PathBuf, sync::RwLock};
+use std::{
+    collections::HashMap,
+    error::Error,
+    fmt::Display,
+    io,
+    path::{Path, PathBuf},
+    sync::RwLock,
+};
 
 use chrono::Utc;
 use tokio::{
@@ -152,6 +159,23 @@ impl FileStorageEngine {
     }
 }
 
+/// Writes a message to a new file at `path`.
+async fn write_message(path: &Path, message: &EmailMessage) -> io::Result<()> {
+    let mut file = File::create(path).await?;
+
+    // Add minimal headers if not a valid MIME message
+    if !message.has_headers() {
+        file.write_all(format!("From: {}\r\n", message.from).as_bytes())
+            .await?;
+        file.write_all(format!("To: {}\r\n", message.to).as_bytes())
+            .await?;
+        file.write_all(format!("Date: {}\r\n\r\n", Utc::now().to_rfc2822()).as_bytes())
+            .await?;
+    }
+    file.write_all(message.raw().as_bytes()).await?;
+    file.flush().await
+}
+
 impl StorageEngine for FileStorageEngine {
     async fn store(&self, message: &EmailMessage) -> StorageResult<String> {
         let user_dir = self.user_path(&message.to);
@@ -161,21 +185,14 @@ impl StorageEngine for FileStorageEngine {
         // a watcher or a sync never reads a message that is half written
         let file_path = self.message_path(&message.to, &message.message_id);
         let partial_path = user_dir.join(format!(".{}.partial", message.message_id));
-        let mut file = File::create(&partial_path).await?;
-
-        // Add minimal headers if not a valid MIME message
-        if !message.has_headers() {
-            file.write_all(format!("From: {}\r\n", message.from).as_bytes())
-                .await?;
-            file.write_all(format!("To: {}\r\n", message.to).as_bytes())
-                .await?;
-            file.write_all(format!("Date: {}\r\n\r\n", Utc::now().to_rfc2822()).as_bytes())
-                .await?;
+        let stored = match write_message(&partial_path, message).await {
+            Ok(()) => fs::rename(&partial_path, &file_path).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = stored {
+            let _ = fs::remove_file(&partial_path).await;
+            return Err(error.into());
         }
-        file.write_all(message.raw().as_bytes()).await?;
-        file.flush().await?;
-        drop(file);
-        fs::rename(&partial_path, &file_path).await?;
 
         // Store metadata if enabled
         if self.store_metadata {
@@ -384,6 +401,28 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec![format!("{message_id}.eml")]);
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_store_failure() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = FileStorageEngine::without_metadata(temp_dir.path().to_path_buf());
+        let message = EmailMessage::new(
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            "Message".to_string(),
+        );
+        let user_dir = temp_dir.path().join("user_example_com");
+        let taken = format!("{}.eml", message.message_id);
+        std::fs::create_dir_all(user_dir.join(&taken).join("inside")).unwrap();
+
+        // A message that can't be moved into place leaves nothing behind
+        assert!(engine.store(&message).await.is_err());
+        let names: Vec<String> = std::fs::read_dir(&user_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec![taken]);
     }
 
     #[tokio::test]

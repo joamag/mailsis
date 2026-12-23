@@ -101,8 +101,8 @@ impl Events {
     }
 
     /// Syncs the index of an account, telling its open interfaces when
-    /// emails were added or removed.
-    pub async fn sync(&self, state: &AppState, account: &str) -> Result<(), MailboxError> {
+    /// emails were added or removed, and returns whether they were.
+    pub async fn sync(&self, state: &AppState, account: &str) -> Result<bool, MailboxError> {
         let lock = self
             .locks
             .lock()
@@ -114,7 +114,7 @@ impl Events {
         let result = state.mailbox.sync(account).await?;
         self.synced.lock().unwrap().insert(account.to_string());
         if result.added.is_empty() && result.removed.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(sender) = self.channels.lock().unwrap().get(account) {
             let _ = sender.send(MailEvent {
@@ -122,7 +122,7 @@ impl Events {
                 removed: result.removed,
             });
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -180,8 +180,14 @@ pub fn watch(state: SharedState, root: PathBuf) -> notify::Result<RecommendedWat
             for folder in folders {
                 for account in state.events.accounts(folder.as_deref()) {
                     debug!(account = %account, "Syncing changed mailbox");
-                    if let Err(error) = state.events.sync(&state, &account).await {
-                        warn!(account = %account, error = %error, "Failed to sync mailbox");
+                    match state.events.sync(&state, &account).await {
+                        // Tell of a change to the files that another process,
+                        // as the IMAP server, was the first to index
+                        Ok(false) if folder.is_some() => state.events.changed(&account),
+                        Ok(_) => {}
+                        Err(error) => {
+                            warn!(account = %account, error = %error, "Failed to sync mailbox")
+                        }
                     }
                 }
             }
@@ -333,5 +339,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(event.added, vec!["watched".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn test_watch_indexed_elsewhere() {
+        let app = TestApp::new().await;
+        let root = app.temp_dir.path().join("mailbox");
+        let mut receiver = app.state.events.subscribe("nora@example.com");
+        let _watcher = watch(app.state.clone(), root).unwrap();
+
+        // An email that the IMAP server indexes first is told all the same
+        app.store("nora@example.com", "elsewhere", "Subject: Hi\r\n\r\nBody")
+            .await;
+        app.state.mailbox.sync("nora@example.com").await.unwrap();
+        timeout(Duration::from_secs(10), receiver.recv())
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

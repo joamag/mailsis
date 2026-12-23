@@ -272,16 +272,10 @@ fn parse_received(value: &str) -> Option<Received> {
 /// Tells whether an HTML body loads pictures from other sites.
 fn has_remote_pictures(html: &str) -> bool {
     let lower = html.to_ascii_lowercase();
-    [
-        "src=\"http",
-        "src='http",
-        "src=http",
-        "url(http",
-        "url(\"http",
-        "url('http",
-    ]
-    .iter()
-    .any(|pattern| lower.contains(pattern))
+    ["src=\"", "src='", "src=", "url(", "url(\"", "url('"]
+        .iter()
+        .flat_map(|open| ["http", "//"].map(|address| format!("{open}{address}")))
+        .any(|pattern| lower.contains(&pattern))
 }
 
 /// Cleans the HTML of an email into a document of its own, for a frame.
@@ -587,8 +581,10 @@ mod tests {
         assert!(has_remote_pictures(
             "<div style=\"background:url('http://x')\">"
         ));
+        assert!(has_remote_pictures("<img src=\"//cdn.example/a.png\">"));
+        assert!(has_remote_pictures("<td style='background:url(//x/y)'>"));
         assert!(!has_remote_pictures(
-            "<img src=\"cid:logo\"><p>http://text</p>"
+            "<img src=\"cid:logo\"><p>http://text // more</p>"
         ));
     }
 
