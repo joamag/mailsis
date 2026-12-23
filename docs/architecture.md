@@ -30,9 +30,9 @@ A mail client reads the same index over IMAP, which the IMAP server syncs when a
 
 <img src="../res/flow-send.svg" alt="How an email written in the web interface is held for Undo, released, and delivered" width="820" />
 
-An email is built when it is sent and kept in the `.outbox` folder of the mailbox, held for 6 seconds, and the browser is told when it leaves (1 to 4). Until then, Undo really undoes, as nothing has left the server (5 and 6), and the files uploaded for it wait until it leaves, so that it can be sent again as it was.
+An email is built when it is sent, in place of its draft, and kept in the `.outbox` folder of the mailbox, held for 6 seconds, and the browser is told when it leaves (1 to 4). Until then, Undo really undoes, as nothing has left the server (5 and 6), and the files uploaded for it wait until it leaves, so that it can be sent again as it was.
 
-The outbox worker claims the emails whose hold ended, for a minute, so that none is released twice, signs them with DKIM and keeps a copy in Sent (7 and 8). An email whose release stopped halfway, as when the server stopped, is claimed again once that minute is over, leaving out the recipients it already reached. Recipients of the local domains get theirs through the routing, and a delivery is recorded for each of the others (9 and 10). The delivery worker, which tries up to ten deliveries at once so that a slow server holds up only its own, looks up the mail servers of each domain, sends over `STARTTLS` when offered, and records what the server answered (11 to 13). A delivery that fails for a while is tried again, after 1, 5, 15, 30 and 60 minutes and then every hour, for up to 3 days, and the conversation shows where each email stands.
+The outbox worker claims the emails whose hold ended, for a minute, so that none is released twice, signs them with DKIM and keeps a copy in Sent (7 and 8). An email whose release stopped halfway, as when the server stopped, is claimed again once that minute is over, leaving out the recipients it already reached. Recipients of the local domains get theirs through the routing, and a delivery is recorded for each of the others (9 and 10). The delivery worker, which tries up to ten deliveries at once and two for each domain, so that a slow server leaves room for the others, looks up the mail servers of each domain, sends over `STARTTLS` when offered, and records what the server answered (11 to 13). A delivery that fails for a while is tried again, after 1, 5, 15, 30 and 60 minutes and then every hour, for up to 3 days, and the conversation shows where each email stands.
 
 ## Signing in
 
@@ -40,7 +40,7 @@ The outbox worker claims the emails whose hold ended, for a minute, so that none
 
 Users sign in with the same address and password as in SMTP and IMAP (1 to 5). Failed sign-ins are counted by address and by client, and once there are too many, even the right password is refused until the window passes. A session is a random token, given to the browser in a cookie that scripts can't read and other sites can't send, and stored only as its SHA-256, so that a copy of the database gives no session away (6 to 9). Behind a proxy, the client and whether it used HTTPS are read from the headers of the proxies listed in `web.trusted_proxies` only.
 
-Every later request is checked against the session of its cookie, which ends when it expires, when its user is removed or when their password changes, and one that changes something must also carry the CSRF token of the session in a header, which a form on another site can't set (10 to 15).
+Every later request is checked against the session of its cookie, which ends when it expires, or when its user is removed or their password changes, once the web server starts again and reads the credentials, and one that changes something must also carry the CSRF token of the session in a header, which a form on another site can't set (10 to 15).
 
 ## The web server
 

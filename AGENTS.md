@@ -23,12 +23,25 @@ cargo clippy --fix --allow-dirty --allow-staged --all-features --all-targets
 black .
 ```
 
+Format and lint the web interface, from `web/ui`, once its packages are installed with `npm ci`:
+
+```bash
+npm run format
+npm run lint
+```
+
 ## Testing
 
 Run the full test suite:
 
 ```bash
 cargo test --all-targets --all-features
+```
+
+Run the tests of the web interface, from `web/ui`:
+
+```bash
+npm test
 ```
 
 There are example Python scripts that can be used for testing of both IMAP and SMTP:
@@ -84,7 +97,7 @@ cargo clippy --all-features --all-targets -- -D warnings -A unknown-lints
 To create a new release follow the following steps:
 
 - Make sure that both the tests pass and the code formatting are valid.
-- Increment (look at `CHANGELOG.md` for semver changes) the `version` value in `smtp/Cargo.toml`, `imap/Cargo.toml` and `crates/utils/Cargo.toml`.
+- Increment (look at `CHANGELOG.md` for semver changes) the `version` value in `smtp/Cargo.toml`, `imap/Cargo.toml`, `web/Cargo.toml`, `crates/utils/Cargo.toml` and `web/ui/package.json`, and the version of `mailsis-utils` that the first three depend on.
 - Move all the `CHANGELOG.md` Unreleased items that have at least one non empty item the into a new section with the new version number and date, and then create new empty sub-sections (Added, Changed and Fixed) for the Unreleased section with a single empty item.
 - Create a commit with the following message `version: $VERSION_NUMBER`.
 - Push the commit.
