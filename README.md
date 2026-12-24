@@ -161,7 +161,7 @@ Other servers find yours, and trust what it sends, through the DNS records of th
 | `TXT` | `mailsis._domainkey.example.com` | `v=DKIM1; k=rsa; p=` and the public key of `[delivery.dkim]` |
 | `TXT` | `_dmarc.example.com` | `v=DMARC1; p=none; rua=mailto:postmaster@example.com`, and `p=reject` once its reports show nothing wrong |
 
-Emails to other domains are sent from the web interface, as described in [Web Interface](#web-interface). With `users_only` the SMTP server refuses them, even from a user who signed in.
+Emails to other domains are sent from the web interface, as described in [Web Interface](#web-interface). With `users_only` the SMTP server refuses them, even from a user who signed in, who can only write to the other users, and only as themselves or as an alias of theirs.
 
 ### Redis Routing
 

@@ -131,6 +131,7 @@ struct SMTPSession<A: AuthEngine> {
     from: String,
     rcpts: HashSet<String>,
     authenticated: bool,
+    user: Option<String>,
     auth_required: bool,
     starttls: bool,
     auth_engine: Arc<A>,
@@ -159,6 +160,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             from: String::new(),
             rcpts: HashSet::new(),
             authenticated: false,
+            user: None,
             auth_required,
             starttls: false,
             auth_engine,
@@ -313,6 +315,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             self.write_response(writer, 235, "Authentication successful")
                 .await;
             self.authenticated = true;
+            self.user = Some(username.trim().to_string());
         } else {
             warn!(username = ?username.trim(), "Authentication failed");
             self.throttle.fail(&address_key, now);
@@ -539,6 +542,14 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         let mut messages = Vec::with_capacity(incoming.rcpts.len());
         for rcpt in &incoming.rcpts {
             let mut message = incoming.to_email_message(rcpt);
+            let user = self.user.as_deref();
+            if user.is_some_and(|user| !self.router.allows_sender(user, &message)) {
+                warn!(user = ?user, recipient = %rcpt, "Email refused: sent as somebody else");
+                return (
+                    550,
+                    "Not accepted from the address of somebody else".to_string(),
+                );
+            }
             match self.router.prepare(&mut message).await {
                 Ok(()) => messages.push(message),
                 Err(HandlerError::Rejected(reason)) => {
@@ -1287,6 +1298,7 @@ mod tests {
         let mut output = String::new();
         client_read.read_to_string(&mut output).await.unwrap();
         assert!(session.authenticated);
+        assert_eq!(session.user.as_deref(), Some("user"));
         assert_eq!(
             output,
             "334 VXNlcm5hbWU6\r\n334 UGFzc3dvcmQ6\r\n235 Authentication successful\r\n"
@@ -1907,6 +1919,45 @@ mod tests {
             assert_eq!(send_data(&mut session, rcpts, input).await, reply);
             assert_eq!(take(&mut *handler.messages.lock().unwrap()).len(), stored);
         }
+    }
+
+    #[tokio::test]
+    async fn test_route_signed_in() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = toml::from_str(
+            r#"
+            users_only = true
+
+            [handlers.local]
+            type = "file_storage"
+            "#,
+        )
+        .unwrap();
+        let router = build_router(&config, temp_dir.path())
+            .await
+            .unwrap()
+            .with_users(["ana@example.com", "sender@example.com"].into_iter());
+        let router = Arc::new(router);
+        let raw = b"From: sender@example.com\r\n\r\nBody\r\n.\r\n";
+
+        // Whoever signs in only sends as themselves, while the sender of
+        // everyone else is checked by other means
+        for (user, reply) in [
+            (Some("sender@example.com"), "250 Message accepted"),
+            (
+                Some("ana@example.com"),
+                "550 Not accepted from the address of somebody else",
+            ),
+            (None, "250 Message accepted"),
+        ] {
+            let auth_engine = Arc::new(MemoryAuthEngine::new());
+            let mut session = SMTPSession::new(auth_engine, false, router.clone(), None);
+            session.user = user.map(str::to_string);
+            let answer = send_data(&mut session, &["ana@example.com"], raw).await;
+            assert_eq!(answer, reply);
+        }
+        let folder = temp_dir.path().join("mailbox").join("ana_example_com");
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2);
     }
 
     #[tokio::test]

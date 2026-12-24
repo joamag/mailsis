@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use mail_parser::{HeaderName, MessageParser};
 use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use uuid::Uuid;
@@ -151,6 +152,22 @@ impl EmailMessage {
     /// Returns the email subject (convenience for `header("Subject")`).
     pub fn subject(&self) -> &str {
         self.header("Subject").unwrap_or_default()
+    }
+
+    /// Returns the addresses of every `From` header, in lowercase, with an
+    /// empty one for whoever is only given by name.
+    pub fn authors(&self) -> Vec<String> {
+        let Some(message) = MessageParser::default().parse_headers(self.original_raw()) else {
+            return Vec::new();
+        };
+        message
+            .headers()
+            .iter()
+            .filter(|header| header.name == HeaderName::From)
+            .filter_map(|header| header.value.as_address())
+            .flat_map(|address| address.iter())
+            .map(|address| address.address().unwrap_or_default().to_lowercase())
+            .collect()
     }
 
     /// Returns the full serialized email (headers + blank line + content).
@@ -417,6 +434,28 @@ mod tests {
 
         assert_eq!(message.original_raw(), original);
         assert_ne!(message.raw(), message.original_raw());
+    }
+
+    #[test]
+    fn test_email_message_authors() {
+        let authors = |headers: &str| {
+            let raw = format!("{headers}\r\n\r\nFrom: body@test.com\r\n");
+            EmailMessage::from_raw("a@test.com", "b@test.com", &raw).authors()
+        };
+        assert_eq!(authors("From: Ana <Ana@Test.com>"), ["ana@test.com"]);
+        assert_eq!(
+            authors("From: a@test.com,\r\n \"b, c\" <b@test.com>\r\nfrom: c@test.com"),
+            ["a@test.com", "b@test.com", "c@test.com"]
+        );
+        assert_eq!(
+            authors("From: Team: a@test.com, b@test.com;"),
+            ["a@test.com", "b@test.com"]
+        );
+        assert_eq!(authors("From: The boss"), [""]);
+        assert!(authors("Subject: Hi").is_empty());
+        assert!(EmailMessage::from_raw("a@test.com", "b@test.com", "")
+            .authors()
+            .is_empty());
     }
 
     #[test]

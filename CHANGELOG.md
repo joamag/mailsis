@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Added folders and read and starred flags, shared by the IMAP server and the web interface - [#21](https://github.com/joamag/mailsis/issues/21)
 * Added the option to accept only the emails for known users, and aliases for addresses such as postmaster - [#25](https://github.com/joamag/mailsis/issues/25)
 * Added the option to refuse the emails that fail DMARC when the domain of their sender asks for it - [#25](https://github.com/joamag/mailsis/issues/25)
+* Added a check that who signs in to the SMTP server only sends as themselves, where only known users are accepted - [#25](https://github.com/joamag/mailsis/issues/25)
 * Added limits to the size of an email, the time of a session and the failed sign-ins of the SMTP server - [#25](https://github.com/joamag/mailsis/issues/25)
 * Added support for the PROXY protocol to the SMTP server, so that it knows who connects through a proxy - [#25](https://github.com/joamag/mailsis/issues/25)
 * Added the SPF, DKIM and DMARC checks to the Docker images - [#25](https://github.com/joamag/mailsis/issues/25)

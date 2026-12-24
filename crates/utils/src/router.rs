@@ -260,15 +260,30 @@ impl MessageRouter {
         global_default
     }
 
-    /// Tells whether a recipient is not a user, where only users are taken in.
-    fn is_unknown(&self, recipient: &str) -> bool {
-        let users_only = self
-            .rules
+    /// Resolves whether only the users are taken in for a recipient.
+    fn resolve_users_only(&self, recipient: &str) -> bool {
+        self.rules
             .iter()
             .find(|rule| rule.matches(recipient))
             .and_then(|rule| rule.users_only)
-            .unwrap_or(self.users_only);
-        users_only && !self.users.contains_key(&recipient.to_lowercase())
+            .unwrap_or(self.users_only)
+    }
+
+    /// Tells whether a recipient is not a user, where only users are taken in.
+    fn is_unknown(&self, recipient: &str) -> bool {
+        self.resolve_users_only(recipient) && !self.users.contains_key(&recipient.to_lowercase())
+    }
+
+    /// Tells whether a user who signed in may send a message as who it says.
+    ///
+    /// Where only users are taken in, its sender and everyone in `From` have to
+    /// be the user, or an alias of theirs, as nothing else checks them. A
+    /// notification has no sender, and is told by its `From` alone.
+    pub fn allows_sender(&self, user: &str, message: &EmailMessage) -> bool {
+        let is_own = |address: &str| self.resolve_recipient(address).eq_ignore_ascii_case(user);
+        !self.resolve_users_only(&message.to)
+            || (message.from.is_empty() || is_own(&message.from))
+                && message.authors().iter().all(|author| is_own(author))
     }
 
     /// Probes the handler that would process `recipient` and, if that handler
@@ -921,6 +936,50 @@ mod tests {
             Err(HandlerError::Rejected(_))
         ));
         assert_eq!(handler.count(), 0);
+    }
+
+    #[test]
+    fn test_allows_sender() {
+        let handler = Arc::new(CountingHandler::new("local"));
+        let mut router = MessageRouter::new(vec![], handler, vec![])
+            .with_users(["Ana@example.com", "bo@example.com"].into_iter());
+        router.aliases = HashMap::from([
+            (
+                "sales@example.com".to_string(),
+                "ana@example.com".to_string(),
+            ),
+            ("team@example.com".to_string(), "bo@example.com".to_string()),
+        ]);
+        let allows = |router: &MessageRouter, sender: &str, from: &str| {
+            let raw = format!("From: {from}\r\n\r\nHi");
+            let message = EmailMessage::from_raw(sender, "bo@example.com", &raw);
+            router.allows_sender("Ana@example.com", &message)
+        };
+
+        // Anyone is allowed until only the users are taken in
+        assert!(allows(&router, "ceo@bank.example", "ceo@bank.example"));
+        router.users_only = true;
+        for (sender, from, expected) in [
+            ("ana@example.com", "Ana <ANA@example.com>", true),
+            ("ana@example.com", "Sales <sales@example.com>", true),
+            ("", "ana@example.com", true),
+            ("ceo@bank.example", "ana@example.com", false),
+            ("ana@example.com", "bo@example.com", false),
+            ("ana@example.com", "team@example.com", false),
+            (
+                "ana@example.com",
+                "ana@example.com, ceo@bank.example",
+                false,
+            ),
+            (
+                "ana@example.com",
+                "ana@example.com\r\nFrom: ceo@bank.example",
+                false,
+            ),
+            ("ana@example.com", "The boss", false),
+        ] {
+            assert_eq!(allows(&router, sender, from), expected, "{sender} {from}");
+        }
     }
 
     #[test]
