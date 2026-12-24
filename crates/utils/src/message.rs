@@ -155,7 +155,7 @@ impl EmailMessage {
     }
 
     /// Returns the addresses of every `From` header, in lowercase, with an
-    /// empty one for whoever is only given by name.
+    /// empty one for whoever is only given by name, or for a header with nobody.
     pub fn authors(&self) -> Vec<String> {
         let Some(message) = MessageParser::default().parse_headers(self.original_raw()) else {
             return Vec::new();
@@ -164,9 +164,19 @@ impl EmailMessage {
             .headers()
             .iter()
             .filter(|header| header.name == HeaderName::From)
-            .filter_map(|header| header.value.as_address())
-            .flat_map(|address| address.iter())
-            .map(|address| address.address().unwrap_or_default().to_lowercase())
+            .flat_map(|header| {
+                let addresses: Vec<String> = header
+                    .value
+                    .as_address()
+                    .into_iter()
+                    .flat_map(|address| address.iter())
+                    .map(|address| address.address().unwrap_or_default().to_lowercase())
+                    .collect();
+                if addresses.is_empty() {
+                    return vec![String::new()];
+                }
+                addresses
+            })
             .collect()
     }
 
@@ -195,6 +205,11 @@ impl EmailMessage {
     /// where the original byte sequence must be preserved.
     pub fn original_raw(&self) -> &[u8] {
         &self.original
+    }
+
+    /// Returns the email as received, shared rather than copied.
+    pub fn original(&self) -> Arc<Vec<u8>> {
+        self.original.clone()
     }
 
     /// Returns the message body after the header section (RFC 5322 body).
@@ -452,6 +467,8 @@ mod tests {
             ["a@test.com", "b@test.com"]
         );
         assert_eq!(authors("From: The boss"), [""]);
+        assert_eq!(authors("From: The bosses:;"), [""]);
+        assert_eq!(authors("From:"), [""]);
         assert!(authors("Subject: Hi").is_empty());
         assert!(EmailMessage::from_raw("a@test.com", "b@test.com", "")
             .authors()

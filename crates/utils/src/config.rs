@@ -120,6 +120,10 @@ pub enum HandlerConfig {
         path: String,
         #[serde(default = "default_true")]
         metadata: bool,
+
+        /// Whether to wait for the disk before an email is told to be stored.
+        #[serde(default = "default_true")]
+        sync: bool,
     },
 
     /// Redis queue handler.
@@ -455,6 +459,7 @@ fn default_handlers() -> HashMap<String, HandlerConfig> {
         HandlerConfig::FileStorage {
             path: default_mailbox_path(),
             metadata: default_true(),
+            sync: default_true(),
         },
     )])
 }
@@ -536,7 +541,12 @@ handler = "local"
 
         // Verify handler types
         match &config.smtp.handlers["local"] {
-            HandlerConfig::FileStorage { path, metadata } => {
+            HandlerConfig::FileStorage {
+                path,
+                metadata,
+                sync,
+            } => {
+                assert!(sync);
                 assert_eq!(path, "my_mailbox");
                 assert!(!metadata);
             }
@@ -650,6 +660,10 @@ trusted_proxies = ["10.0.0.1"]
 [smtp.aliases]
 "postmaster@example.com" = "ana@example.com"
 
+[smtp.handlers.fast]
+type = "file_storage"
+sync = false
+
 [[smtp.routing.transformers]]
 type = "email_auth"
 reject = true
@@ -670,6 +684,10 @@ users_only = false
         assert!(matches!(
             config.smtp.routing.transformers[0],
             TransformerConfig::EmailAuth { reject: true, .. }
+        ));
+        assert!(matches!(
+            config.smtp.handlers["fast"],
+            HandlerConfig::FileStorage { sync: false, .. }
         ));
         assert_eq!(config.smtp.routing.rules[0].users_only, Some(false));
     }
@@ -707,7 +725,7 @@ type = "reject"
         assert_eq!(config.smtp.handlers.len(), 1);
         assert!(matches!(
             &config.smtp.handlers[&config.smtp.routing.default],
-            HandlerConfig::FileStorage { path, metadata: true } if path == "mailbox"
+            HandlerConfig::FileStorage { path, metadata: true, sync: true } if path == "mailbox"
         ));
         assert_eq!(config.mailbox.path, "mailbox");
         assert_eq!(

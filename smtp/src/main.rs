@@ -22,7 +22,7 @@ use mailsis_utils::{
 use tokio::{
     io::{
         split, AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
-        BufReader, ReadHalf, WriteHalf,
+        BufReader, BufWriter, ReadHalf, WriteHalf,
     },
     net::{TcpListener, TcpStream},
     sync::Semaphore,
@@ -30,6 +30,12 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, TlsStream};
 use tracing::{debug, error, info, warn};
+
+/// Takes the place of the allocator of musl, which has a single lock for all
+/// the threads.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// Time a client has to send each command, and each part of a message, as
 /// in RFC 5321.
@@ -251,8 +257,12 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         } else {
             "STARTTLS"
         };
-        self.write_multiple(writer, 250, &[&greeting, &size, "8BITMIME", last])
-            .await;
+        self.write_multiple(
+            writer,
+            250,
+            &[&greeting, &size, "8BITMIME", "PIPELINING", last],
+        )
+        .await;
         Ok(())
     }
 
@@ -263,6 +273,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         line: &mut String,
     ) -> Result<(), Box<dyn Error>> {
         self.write_response(writer, 334, "VXNlcm5hbWU6").await;
+        writer.flush().await?;
 
         read_line(reader, line).await;
         let encoded_user = line.trim().to_string();
@@ -284,6 +295,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         let username = String::from_utf8_lossy(&username);
 
         self.write_response(writer, 334, "UGFzc3dvcmQ6").await;
+        writer.flush().await?;
 
         read_line(reader, line).await;
         let password = STANDARD.decode(line.trim()).unwrap_or_default();
@@ -435,6 +447,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
 
         self.write_response(writer, 354, "End data with <CR><LF>.<CR><LF>")
             .await;
+        writer.flush().await?;
 
         let data = self.read_data(reader).await?;
         let from = take(&mut self.from);
@@ -456,9 +469,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             from,
             rcpts,
             raw: Arc::new(data),
-            // Leave out the address of a user, who is no server of the
-            // domain they write from and would fail its checks
-            client_ip: self.client_ip.filter(|_| !self.authenticated),
+            client_ip: self.client_ip,
             helo_domain: self.helo_domain.clone(),
             received: Some(self.received_header()),
             ..Default::default()
@@ -542,13 +553,19 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         let mut messages = Vec::with_capacity(incoming.rcpts.len());
         for rcpt in &incoming.rcpts {
             let mut message = incoming.to_email_message(rcpt);
-            let user = self.user.as_deref();
-            if user.is_some_and(|user| !self.router.allows_sender(user, &message)) {
-                warn!(user = ?user, recipient = %rcpt, "Email refused: sent as somebody else");
-                return (
-                    550,
-                    "Not accepted from the address of somebody else".to_string(),
-                );
+            if let Some(user) = &self.user {
+                // Leave out the address of a user who sends as themselves, who
+                // is no server of the domain and would fail its checks. One who
+                // sends as somebody else goes through them as anyone does
+                if self.router.is_own(user, &message) {
+                    message.client_ip = None;
+                } else if self.router.resolve_users_only(rcpt) {
+                    warn!(user = ?user, recipient = %rcpt, "Email refused: sent as somebody else");
+                    return (
+                        550,
+                        "Not accepted from the address of somebody else".to_string(),
+                    );
+                }
             }
             match self.router.prepare(&mut message).await {
                 Ok(()) => messages.push(message),
@@ -700,7 +717,6 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             .write_all(format!("{code}{separator}{message}\r\n").as_bytes())
             .await
             .ok();
-        writer.flush().await.ok();
     }
 
     async fn write_response<W: AsyncWrite + Unpin>(
@@ -888,12 +904,13 @@ async fn handle_smtp_session<A: AuthEngine + 'static>(
 
 async fn handle_stream<A: AuthEngine + 'static>(
     reader: ReadHalf<TcpStream>,
-    mut writer: WriteHalf<TcpStream>,
+    writer: WriteHalf<TcpStream>,
     tls_acceptor: TlsAcceptor,
     session: &mut SMTPSession<A>,
 ) -> Result<(), Box<dyn Error>> {
     let mut line = String::with_capacity(4096);
     let mut reader = BufReader::new(reader);
+    let mut writer = BufWriter::new(writer);
 
     // Take the address of the client from the proxy, which sends it before
     // anything else, and only connects when it checks that the server is up
@@ -915,6 +932,7 @@ async fn handle_stream<A: AuthEngine + 'static>(
         session
             .write_response(&mut writer, 421, "Too many connections, try again later")
             .await;
+        writer.shutdown().await.ok();
         return Ok(());
     }
 
@@ -922,6 +940,11 @@ async fn handle_stream<A: AuthEngine + 'static>(
     session.write_response(&mut writer, 220, &greeting).await;
 
     loop {
+        // Send the replies to the commands that came together at once, before
+        // waiting for more
+        if reader.buffer().is_empty() {
+            writer.flush().await?;
+        }
         let (command, argument) = session.read_command(&mut reader, &mut line).await;
         if line.is_empty() {
             break;
@@ -934,7 +957,8 @@ async fn handle_stream<A: AuthEngine + 'static>(
                 session
                     .write_response(&mut writer, 220, "Ready to start TLS")
                     .await;
-                let stream = ReadHalf::unsplit(reader.into_inner(), writer);
+                writer.flush().await?;
+                let stream = ReadHalf::unsplit(reader.into_inner(), writer.into_inner());
                 match timeout(COMMAND_TIME, tls_acceptor.accept(stream)).await? {
                     Ok(tls_stream) => {
                         info!("TLS handshake complete");
@@ -978,11 +1002,15 @@ async fn handle_tls_stream<A: AuthEngine + 'static>(
     stream: TlsStream<TcpStream>,
     session: &mut SMTPSession<A>,
 ) -> Result<(), Box<dyn Error>> {
-    let (reader, mut writer) = tokio::io::split(stream);
+    let (reader, writer) = tokio::io::split(stream);
     let mut reader = BufReader::new(reader);
+    let mut writer = BufWriter::new(writer);
     let mut line = String::with_capacity(4096);
 
     loop {
+        if reader.buffer().is_empty() {
+            writer.flush().await?;
+        }
         let (command, argument) = session.read_command(&mut reader, &mut line).await;
         if line.is_empty() {
             break;
@@ -1245,7 +1273,7 @@ mod tests {
         client.read_to_string(&mut output).await.unwrap();
         assert_eq!(
             output,
-            "250-localhost greets you\r\n250-SIZE 36700160\r\n250-8BITMIME\r\n250 STARTTLS\r\n"
+            "250-localhost greets you\r\n250-SIZE 36700160\r\n250-8BITMIME\r\n250-PIPELINING\r\n250 STARTTLS\r\n"
         );
     }
 
@@ -1262,7 +1290,7 @@ mod tests {
         session.handle_ehlo_helo(&mut output).await.unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "250-mx.example.com greets you\r\n250-SIZE 1000\r\n250-8BITMIME\r\n250 AUTH LOGIN\r\n"
+            "250-mx.example.com greets you\r\n250-SIZE 1000\r\n250-8BITMIME\r\n250-PIPELINING\r\n250 AUTH LOGIN\r\n"
         );
     }
 
@@ -1756,15 +1784,21 @@ mod tests {
         let client_ip = Some("10.0.0.7".parse().unwrap());
         let mut session = SMTPSession::new(auth_engine, false, router, client_ip);
 
-        // The address of a user isn't checked, though it is recorded
+        // The address of a user who sends as themselves isn't checked, though
+        // it is recorded, and the one of a user who sends as another is
         let input = b"Subject: Hi\r\n\r\nBody\r\n.\r\n";
-        send_data(&mut session, &["rcpt@example.com"], input).await;
-        session.authenticated = true;
-        send_data(&mut session, &["rcpt@example.com"], input).await;
+        for (user, expected) in [
+            (None, client_ip),
+            (Some("other@example.com"), client_ip),
+            (Some("sender@example.com"), None),
+        ] {
+            session.user = user.map(str::to_string);
+            send_data(&mut session, &["rcpt@example.com"], input).await;
+            let messages = handler.messages.lock().unwrap();
+            assert_eq!(messages.last().unwrap().client_ip, expected);
+        }
         let messages = handler.messages.lock().unwrap();
-        assert_eq!(messages[0].client_ip, client_ip);
-        assert_eq!(messages[1].client_ip, None);
-        assert!(messages[1]
+        assert!(messages[2]
             .header("Received")
             .unwrap()
             .contains("[10.0.0.7]"));
@@ -2231,6 +2265,43 @@ mod tests {
         assert!(output.starts_with("220 mx.example.com ESMTP Mailsis\r\n250-mx.example.com "));
         assert!(output.ends_with("250 Message accepted\r\n221 Bye\r\n"));
         assert_eq!(handler.messages.lock().unwrap()[0].to, "d@e.f");
+    }
+
+    #[tokio::test]
+    async fn test_handle_smtp_session_pipelined() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let (router, handler) = test_router_handler();
+        let session = SMTPSession::new(auth_engine, false, router, None);
+
+        // The commands sent together are answered in order, and the reply to
+        // the last one is sent without waiting for another
+        let mut client = start_session(session).await;
+        let mut read = async |input: &str, end: &str| {
+            client.write_all(input.as_bytes()).await.unwrap();
+            let mut output = String::new();
+            while !output.ends_with(end) {
+                output.push(client.read_u8().await.unwrap() as char);
+            }
+            output
+        };
+        read("", "220 localhost ESMTP Mailsis\r\n").await;
+        let replies = "250 OK\r\n250 OK\r\n354 End data with <CR><LF>.<CR><LF>\r\n";
+        let output = read(
+            "MAIL FROM:<a@b.c>\r\nRCPT TO:<d@e.f>\r\nDATA\r\n",
+            "<CR><LF>\r\n",
+        )
+        .await;
+        assert_eq!(output, replies);
+
+        // A message and the commands of the next one can come together too
+        let output = read(
+            "One\r\n.\r\nMAIL FROM:<a@b.c>\r\nRCPT TO:<d@e.f>\r\nDATA\r\n",
+            "<CR><LF>\r\n",
+        )
+        .await;
+        assert_eq!(output, format!("250 Message accepted\r\n{replies}"));
+        read("Two\r\n.\r\nQUIT\r\n", "221 Bye\r\n").await;
+        assert_eq!(handler.messages.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

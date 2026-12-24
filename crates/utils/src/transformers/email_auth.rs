@@ -113,30 +113,14 @@ impl EmailAuthTransformer {
             .map_or(helo_domain, |(_, domain)| domain)
             .to_lowercase();
 
-        // SPF verification
-        let spf_parameters =
-            SpfParameters::verify_mail_from(client_ip, helo_domain, helo_domain, &message.from);
-        let spf_output = timeout(
-            CHECK_TIME,
-            self.authenticator
-                .verify_spf(Parameters::new(spf_parameters).with_txt_cache(&self.records)),
-        )
-        .await
-        .unwrap_or_else(|_| SpfOutput::new(from_domain.clone()).with_result(SpfResult::TempError));
-        let spf_str = format_spf_result(spf_output.result());
-        info!(
-            from = %message.from,
-            client_ip = %client_ip,
-            result = %spf_str,
-            "SPF verification"
-        );
+        // Use the original raw body to preserve the exact byte sequence the
+        // sender signed.
         let mail_from = header_token(&message.from);
-
-        // DKIM verification, use the original raw body to preserve
-        // the exact byte sequence the sender signed.
         let Some(authenticated_message) = AuthenticatedMessage::parse(message.original_raw())
         else {
             debug!("Failed to parse message for DKIM verification");
+            let spf_output = self.verify_spf(message, client_ip, helo_domain).await;
+            let spf_str = format_spf_result(spf_output.result());
             return SenderChecks {
                 results: format!("spf={spf_str} smtp.mailfrom={mail_from};\r\n\tdkim=none"),
                 refusal: None,
@@ -153,18 +137,25 @@ impl EmailAuthTransformer {
         let own = with_signatures(&authenticated_message, |domain| {
             is_aligned(domain, &sender_domain)
         });
-        let (own_output, own_late) = self.verify_dkim(&own).await;
         let others = with_signatures(&authenticated_message, |domain| {
             !is_aligned(domain, &sender_domain)
         });
-        let own_pass = own_output
-            .iter()
-            .any(|output| output.result() == &DkimResult::Pass);
-        let (others_output, _) = if own_pass {
-            (Vec::new(), false)
-        } else {
-            self.verify_dkim(&others).await
-        };
+
+        // Ask the DNS for everything at once, with the DMARC record too, which is
+        // then found in the cache of the resolver
+        let (spf_output, (own_output, own_late), (others_output, _), dmarc_record) = tokio::join!(
+            self.verify_spf(message, client_ip, helo_domain),
+            self.verify_dkim(&own),
+            self.verify_dkim(&others),
+            self.lookup::<Dmarc>(format!("_dmarc.{sender_domain}")),
+        );
+        let spf_str = format_spf_result(spf_output.result());
+        info!(
+            from = %message.from,
+            client_ip = %client_ip,
+            result = %spf_str,
+            "SPF verification"
+        );
         let outputs = || own_output.iter().chain(&others_output);
         let dkim_str = outputs()
             .find(|output| output.result() == &DkimResult::Pass)
@@ -203,6 +194,19 @@ impl EmailAuthTransformer {
         {
             dmarc_str = "temperror";
         }
+
+        // Tell a domain without a record from one whose record the DNS failed to
+        // give, unless the message is from the domain anyway
+        let own_pass = own_output
+            .iter()
+            .any(|output| output.result() == &DkimResult::Pass)
+            || is_aligned(&from_domain, &sender_domain) && spf_output.result() == SpfResult::Pass;
+        if dmarc_str == "none"
+            && !own_pass
+            && dmarc_record.is_err_and(|error| is_dns_failure(&error))
+        {
+            dmarc_str = "temperror";
+        }
         info!(
             from = %message.from,
             domain = %sender_domain,
@@ -230,6 +234,24 @@ impl EmailAuthTransformer {
             ),
             refusal,
         }
+    }
+
+    /// Verifies SPF for the sender of a message, or for the greeting when it
+    /// has none.
+    async fn verify_spf(
+        &self,
+        message: &EmailMessage,
+        client_ip: IpAddr,
+        helo_domain: &str,
+    ) -> SpfOutput {
+        let parameters =
+            SpfParameters::verify_mail_from(client_ip, helo_domain, helo_domain, &message.from);
+        let verification = self
+            .authenticator
+            .verify_spf(Parameters::new(parameters).with_txt_cache(&self.records));
+        timeout(CHECK_TIME, verification).await.unwrap_or_else(|_| {
+            SpfOutput::new(helo_domain.to_string()).with_result(SpfResult::TempError)
+        })
     }
 
     /// Verifies the DKIM signatures of a message, telling also whether that
@@ -658,6 +680,9 @@ mod tests {
                 "_dmarc.lost.example",
                 Txt::Error(Error::DnsError("timeout".to_string())),
             ),
+            ("_dmarc.failed.example", failure()),
+            ("proven.example", spf("v=spf1 ip4:203.0.113.5 -all")),
+            ("_dmarc.proven.example", failure()),
         ])
         .await;
         let raw = |domain: &str| format!("From: a@{domain}\r\nSubject: Hi\r\n\r\nBody\r\n");
@@ -675,7 +700,12 @@ mod tests {
 
         // The message of a domain that can't be looked up for now is asked for
         // again, rather than refused for good
-        for domain in ["late.example", "nested.example", "lost.example"] {
+        for domain in [
+            "late.example",
+            "nested.example",
+            "lost.example",
+            "failed.example",
+        ] {
             let sender = format!("a@{domain}");
             let outcome = check(&transformer, &sender, ALLOWED, &raw(domain)).await;
             assert_eq!(outcome, ("temperror".to_string(), deferred(domain)));
@@ -687,7 +717,12 @@ mod tests {
             ("temperror".to_string(), deferred("signed.example"))
         );
 
-        // Nor is it when its domain wouldn't have it refused
+        // A message that is from the domain anyway needs no record
+        let raw_proven = raw("proven.example");
+        let outcome = check(&transformer, "a@proven.example", ALLOWED, &raw_proven).await;
+        assert_eq!(outcome, ("none".to_string(), None));
+
+        // Nor is it asked for when its domain wouldn't have it refused
         let outcome = check(&transformer, "a@lax.example", ALLOWED, &raw("lax.example")).await;
         assert_eq!(outcome, ("temperror".to_string(), None));
     }

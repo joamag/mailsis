@@ -36,6 +36,14 @@ impl FileStorageHandler {
         }
     }
 
+    /// Sets whether to wait for the disk before a message is told to be stored.
+    pub fn with_sync(self, sync: bool) -> Self {
+        let engine = self.engine.as_ref().clone().with_sync(sync);
+        Self {
+            engine: Arc::new(engine),
+        }
+    }
+
     /// Returns a reference to the underlying storage engine.
     pub fn engine(&self) -> &Arc<FileStorageEngine> {
         &self.engine

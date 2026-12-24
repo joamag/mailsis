@@ -5,7 +5,7 @@
 //! of rules (exact address, domain, wildcard domain, catch-all). Unmatched
 //! recipients fall through to a configurable default handler.
 
-use std::{collections::HashMap, error::Error, path::Path, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, error::Error, path::Path, sync::Arc};
 
 use tracing::info;
 
@@ -151,10 +151,11 @@ impl MessageRouter {
     /// alias when it has one, named as in the credentials whatever the case
     /// the address is written in.
     pub fn resolve_recipient(&self, address: &str) -> String {
+        let address = unquote_address(address);
         let address = self
             .aliases
             .get(&address.to_lowercase())
-            .map_or(address, String::as_str);
+            .map_or(&*address, String::as_str);
         self.users
             .get(&address.to_lowercase())
             .cloned()
@@ -261,7 +262,7 @@ impl MessageRouter {
     }
 
     /// Resolves whether only the users are taken in for a recipient.
-    fn resolve_users_only(&self, recipient: &str) -> bool {
+    pub fn resolve_users_only(&self, recipient: &str) -> bool {
         self.rules
             .iter()
             .find(|rule| rule.matches(recipient))
@@ -274,16 +275,14 @@ impl MessageRouter {
         self.resolve_users_only(recipient) && !self.users.contains_key(&recipient.to_lowercase())
     }
 
-    /// Tells whether a user who signed in may send a message as who it says.
+    /// Tells whether a user who signed in sends a message as themselves, with
+    /// its sender and everyone in `From` being the user or an alias of theirs.
     ///
-    /// Where only users are taken in, its sender and everyone in `From` have to
-    /// be the user, or an alias of theirs, as nothing else checks them. A
-    /// notification has no sender, and is told by its `From` alone.
-    pub fn allows_sender(&self, user: &str, message: &EmailMessage) -> bool {
+    /// A notification has no sender, and is told by its `From` alone.
+    pub fn is_own(&self, user: &str, message: &EmailMessage) -> bool {
         let is_own = |address: &str| self.resolve_recipient(address).eq_ignore_ascii_case(user);
-        !self.resolve_users_only(&message.to)
-            || (message.from.is_empty() || is_own(&message.from))
-                && message.authors().iter().all(|author| is_own(author))
+        (message.from.is_empty() || is_own(&message.from))
+            && message.authors().iter().all(|author| is_own(author))
     }
 
     /// Probes the handler that would process `recipient` and, if that handler
@@ -303,6 +302,19 @@ impl MessageRouter {
     pub fn default_handler(&self) -> &Arc<dyn MessageHandler> {
         &self.default_handler
     }
+}
+
+/// Takes off the quotes of the name in an address that doesn't need them, as
+/// `"ana"@example.com` is the same mailbox as `ana@example.com`.
+fn unquote_address(address: &str) -> Cow<'_, str> {
+    let unquoted = address.strip_prefix('"').and_then(|rest| {
+        let (name, domain) = rest.rsplit_once("\"@")?;
+        let plain =
+            |char: char| char.is_ascii_alphanumeric() || "!#$%&'*+-/=?^_`{|}~.".contains(char);
+        let valid = !name.is_empty() && name.chars().all(plain);
+        valid.then(|| format!("{name}@{domain}"))
+    });
+    unquoted.map_or(Cow::Borrowed(address), Cow::Owned)
 }
 
 /// Determines the match type from a routing rule configuration.
@@ -348,9 +360,14 @@ pub async fn build_router(
     // Build handler instances from config
     for (name, handler_config) in &config.handlers {
         let handler: Arc<dyn MessageHandler> = match handler_config {
-            HandlerConfig::FileStorage { path, metadata } => {
+            HandlerConfig::FileStorage {
+                path,
+                metadata,
+                sync,
+            } => {
                 let base_path = crate_root.join(path);
-                Arc::new(FileStorageHandler::new(base_path, *metadata)) as Arc<dyn MessageHandler>
+                Arc::new(FileStorageHandler::new(base_path, *metadata).with_sync(*sync))
+                    as Arc<dyn MessageHandler>
             }
             #[cfg(feature = "redis")]
             HandlerConfig::Redis { url, queue } => {
@@ -736,6 +753,20 @@ mod tests {
             "team@lists.example"
         );
         assert_eq!(router.resolve_recipient("Cy@example.com"), "Cy@example.com");
+
+        // The quotes that a name doesn't need are left out, and only those
+        for (address, expected) in [
+            ("\"BO\"@example.com", "bo@example.com"),
+            ("\"abuse\"@example.com", "Ana@Example.com"),
+            ("\"b o\"@example.com", "\"b o\"@example.com"),
+            ("\"\"@example.com", "\"\"@example.com"),
+            (
+                "\"ana\"@evil.example\"@example.com",
+                "\"ana\"@evil.example\"@example.com",
+            ),
+        ] {
+            assert_eq!(router.resolve_recipient(address), expected);
+        }
     }
 
     #[test]
@@ -939,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn test_allows_sender() {
+    fn test_is_own() {
         let handler = Arc::new(CountingHandler::new("local"));
         let mut router = MessageRouter::new(vec![], handler, vec![])
             .with_users(["Ana@example.com", "bo@example.com"].into_iter());
@@ -950,18 +981,10 @@ mod tests {
             ),
             ("team@example.com".to_string(), "bo@example.com".to_string()),
         ]);
-        let allows = |router: &MessageRouter, sender: &str, from: &str| {
-            let raw = format!("From: {from}\r\n\r\nHi");
-            let message = EmailMessage::from_raw(sender, "bo@example.com", &raw);
-            router.allows_sender("Ana@example.com", &message)
-        };
-
-        // Anyone is allowed until only the users are taken in
-        assert!(allows(&router, "ceo@bank.example", "ceo@bank.example"));
-        router.users_only = true;
         for (sender, from, expected) in [
             ("ana@example.com", "Ana <ANA@example.com>", true),
             ("ana@example.com", "Sales <sales@example.com>", true),
+            ("\"ana\"@example.com", "ana@example.com", true),
             ("", "ana@example.com", true),
             ("ceo@bank.example", "ana@example.com", false),
             ("ana@example.com", "bo@example.com", false),
@@ -978,7 +1001,13 @@ mod tests {
             ),
             ("ana@example.com", "The boss", false),
         ] {
-            assert_eq!(allows(&router, sender, from), expected, "{sender} {from}");
+            let raw = format!("From: {from}\r\n\r\nHi");
+            let message = EmailMessage::from_raw(sender, "bo@example.com", &raw);
+            assert_eq!(
+                router.is_own("Ana@example.com", &message),
+                expected,
+                "{sender} {from}"
+            );
         }
     }
 
