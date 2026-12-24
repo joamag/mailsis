@@ -195,25 +195,37 @@ impl FileWrite {
     /// Writes the message to its file, which only gets its name once
     /// complete, so that a watcher or a sync never reads half of it.
     ///
-    /// The file is synced after that, which on most systems takes both the
-    /// content and the name to the disk with a single wait, that the messages
-    /// stored at the same time share. A crash before the end may leave a file that is cut,
-    /// of a message that nobody was told to be stored, which its sender sends
-    /// again.
+    /// The file is synced after that, as it takes the content and, on most
+    /// systems, the name to the disk with a single wait, which the messages
+    /// stored at the same time share. A crash before the end may leave a file
+    /// that is cut, of a message that nobody was told to be stored, which its
+    /// sender sends again.
     ///
     /// The same message that comes again keeps the file it has, with the
     /// headers that tell how it came first.
     fn run(self) -> io::Result<()> {
-        // Fall back to a hidden file where the system has no nameless ones,
-        // for the first message of a user, and for a file to be replaced
-        let file = match self.write_nameless() {
+        let system = match FileSystem::of(&self.user_dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.create_user_dir()?;
+                FileSystem::of(&self.user_dir)?
+            }
+            result => result?,
+        };
+
+        // Fall back to a hidden file where the system has no nameless ones, or
+        // can't be trusted with them, and for a file to be replaced
+        let nameless = match system {
+            FileSystem::Ext4 => Err(io::ErrorKind::Unsupported.into()),
+            _ => self.write_nameless(),
+        };
+        let file = match nameless {
             Ok(file) => file,
             Err(_) if self.is_stored() => std::fs::File::open(&self.path)?,
             Err(_) => self.write_hidden()?,
         };
         if self.sync {
             file.sync_all()?;
-            if !syncs_names(&file) {
+            if system == FileSystem::Other {
                 sync_folder(&self.user_dir)?;
             }
         }
@@ -254,21 +266,30 @@ impl FileWrite {
     /// name of its own, as the same message may be coming in twice.
     fn write_hidden(&self) -> io::Result<std::fs::File> {
         let partial_path = self.user_dir.join(format!(".{}.partial", Uuid::new_v4()));
-        let mut file = match std::fs::File::create(&partial_path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.create_user_dir()?;
-                std::fs::File::create(&partial_path)?
-            }
-            result => result?,
-        };
-        let stored = self
+        let mut file = std::fs::File::create(&partial_path)?;
+        let placed = self
             .write(&mut file)
-            .and_then(|()| std::fs::rename(&partial_path, &self.path));
-        if let Err(error) = stored {
-            let _ = std::fs::remove_file(&partial_path);
-            return Err(error);
+            .and_then(|()| self.place(&partial_path));
+        match placed {
+            Ok(true) => Ok(file),
+            result => {
+                let _ = std::fs::remove_file(&partial_path);
+                result.and_then(|_| std::fs::File::open(&self.path))
+            }
         }
-        Ok(file)
+    }
+
+    /// Moves a hidden file into place, unless the same message was stored
+    /// meanwhile, and tells whether it did.
+    fn place(&self, partial_path: &Path) -> io::Result<bool> {
+        match rename_new(partial_path, &self.path) {
+            Ok(()) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && self.is_stored() => {
+                return Ok(false);
+            }
+            Err(_) => {}
+        }
+        std::fs::rename(partial_path, &self.path).map(|()| true)
     }
 
     /// Writes the headers and the content, at once when they are small.
@@ -298,25 +319,57 @@ impl FileWrite {
     }
 }
 
-/// Tells whether syncing a file takes its name to the disk too, as ext4, XFS and
-/// Btrfs do, where syncing the folder after it would only wait twice.
-#[cfg(target_os = "linux")]
-fn syncs_names(file: &std::fs::File) -> bool {
-    const EXT4: u64 = 0xEF53;
-    const XFS: u64 = 0x5846_5342;
-    const BTRFS: u64 = 0x9123_683E;
+/// The file system of a folder, by how it keeps a new file through a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileSystem {
+    /// XFS and Btrfs, which take the name of a file to the disk when it is synced.
+    Direct,
 
-    rustix::fs::fstatfs(file).is_ok_and(|system| {
-        // Compare the lower half, as the number is signed on some platforms
-        let kind = system.f_type as u64 & u64::from(u32::MAX);
-        matches!(kind, EXT4 | XFS | BTRFS)
-    })
+    /// ext4, and the ones before it, which do that too for a file that is
+    /// renamed. A nameless one is lost in a crash when fast commits are on, and
+    /// can even keep the whole system from being mounted again.
+    Ext4,
+
+    /// Any other, whose folder is synced as well, as it isn't known.
+    Other,
 }
 
-/// Tells that the name is not known to be taken to the disk with its file.
+impl FileSystem {
+    /// Returns the file system of a folder, or an error when it isn't there.
+    #[cfg(target_os = "linux")]
+    fn of(folder: &Path) -> io::Result<Self> {
+        // Compare the lower half, as the number is signed on some platforms
+        let kind = rustix::fs::statfs(folder)?.f_type as u64 & u64::from(u32::MAX);
+        Ok(match kind {
+            0x5846_5342 | 0x9123_683E => Self::Direct,
+            0xEF53 => Self::Ext4,
+            _ => Self::Other,
+        })
+    }
+
+    /// Returns that the file system isn't known, or an error when the folder isn't
+    /// there.
+    #[cfg(not(target_os = "linux"))]
+    fn of(folder: &Path) -> io::Result<Self> {
+        std::fs::metadata(folder).map(|_| Self::Other)
+    }
+}
+
+/// Renames a file to a name that isn't taken.
+#[cfg(target_os = "linux")]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+
+    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+}
+
+/// Tells whether the name is taken before renaming a file to it.
 #[cfg(not(target_os = "linux"))]
-fn syncs_names(_file: &std::fs::File) -> bool {
-    false
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    if to.exists() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
 }
 
 /// Waits for the names in a folder to reach the disk.
@@ -680,11 +733,36 @@ mod tests {
         write("hidden.eml", 10).write_hidden().unwrap();
         let hidden = std::fs::read(user_dir.join("hidden.eml")).unwrap();
         assert_eq!(hidden, std::fs::read(user_dir.join("small.eml")).unwrap());
+
+        // The same message written at the same time keeps the headers of the
+        // first, and another one takes its place
+        let mut again = write("hidden.eml", 10);
+        again.headers = b"X-One: 2\r\n".to_vec();
+        again.write_hidden().unwrap();
+        assert_eq!(std::fs::read(user_dir.join("hidden.eml")).unwrap(), hidden);
+        write("hidden.eml", 20).write_hidden().unwrap();
+        assert_eq!(
+            std::fs::read(user_dir.join("hidden.eml")).unwrap().len(),
+            30
+        );
         #[cfg(target_os = "linux")]
         write("nameless.eml", 10).write_nameless().unwrap();
         #[cfg(target_os = "linux")]
         std::fs::remove_file(user_dir.join("nameless.eml")).unwrap();
         assert_eq!(std::fs::read_dir(&user_dir).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn test_file_system() {
+        let temp_dir = TempDir::new().unwrap();
+        assert!(FileSystem::of(temp_dir.path()).is_ok());
+        let error = FileSystem::of(&temp_dir.path().join("missing")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            FileSystem::of(Path::new("/proc")).unwrap(),
+            FileSystem::Other
+        );
     }
 
     #[tokio::test]
