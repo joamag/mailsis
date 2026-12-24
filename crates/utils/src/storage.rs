@@ -195,9 +195,9 @@ impl FileWrite {
     /// Writes the message to its file, which only gets its name once
     /// complete, so that a watcher or a sync never reads half of it.
     ///
-    /// The file is synced after that, as it takes both the content and the
-    /// name to the disk with a single wait, which the messages stored at the
-    /// same time share. A crash before the end may leave a file that is cut,
+    /// The file is synced after that, which on most systems takes both the
+    /// content and the name to the disk with a single wait, that the messages
+    /// stored at the same time share. A crash before the end may leave a file that is cut,
     /// of a message that nobody was told to be stored, which its sender sends
     /// again.
     ///
@@ -213,14 +213,19 @@ impl FileWrite {
         };
         if self.sync {
             file.sync_all()?;
+            if !syncs_names(&file) {
+                sync_folder(&self.user_dir)?;
+            }
         }
         Ok(())
     }
 
     /// Tells whether the file is there with all of the message, as a crash
-    /// may have cut it.
+    /// may have cut it, which can't be told of one without content.
     fn is_stored(&self) -> bool {
-        std::fs::read(&self.path).is_ok_and(|stored| stored.ends_with(&self.original[self.start..]))
+        let content = &self.original[self.start..];
+        !content.is_empty()
+            && std::fs::read(&self.path).is_ok_and(|stored| stored.ends_with(content))
     }
 
     /// Writes the message to a file without a name, and then gives it one,
@@ -291,6 +296,27 @@ impl FileWrite {
         }
         synced
     }
+}
+
+/// Tells whether syncing a file takes its name to the disk too, as ext4, XFS and
+/// Btrfs do, where syncing the folder after it would only wait twice.
+#[cfg(target_os = "linux")]
+fn syncs_names(file: &std::fs::File) -> bool {
+    const EXT4: u64 = 0xEF53;
+    const XFS: u64 = 0x5846_5342;
+    const BTRFS: u64 = 0x9123_683E;
+
+    rustix::fs::fstatfs(file).is_ok_and(|system| {
+        // Compare the lower half, as the number is signed on some platforms
+        let kind = system.f_type as u64 & u64::from(u32::MAX);
+        matches!(kind, EXT4 | XFS | BTRFS)
+    })
+}
+
+/// Tells that the name is not known to be taken to the disk with its file.
+#[cfg(not(target_os = "linux"))]
+fn syncs_names(_file: &std::fs::File) -> bool {
+    false
 }
 
 /// Waits for the names in a folder to reach the disk.
@@ -607,7 +633,20 @@ mod tests {
             assert_eq!(content, format!("X-Received: first\r\n{raw}"));
         }
 
-        // Unless the first was cut, as a crash leaves it
+        // One without content can't be told from a cut one, so it is written again
+        let empty = EmailMessage::with_id(
+            "empty".to_string(),
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            String::new(),
+            "",
+        );
+        std::fs::write(path.with_file_name("empty.eml"), "").unwrap();
+        engine.store(&empty).await.unwrap();
+        let content = engine.retrieve("user@example.com", "empty").await.unwrap();
+        assert!(content.starts_with(b"From: sender@example.com\r\n"));
+
+        // So is one that was cut, as a crash leaves it
         std::fs::write(&path, "X-Received: first\r\nSubject: Hi\r\n\r\nBo").unwrap();
         engine.store(&message).await.unwrap();
         let content = std::fs::read_to_string(&path).unwrap();

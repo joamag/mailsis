@@ -305,13 +305,16 @@ impl MessageRouter {
 }
 
 /// Takes off the quotes of the name in an address that doesn't need them, as
-/// `"ana"@example.com` is the same mailbox as `ana@example.com`.
+/// `"ana"@example.com` is the same mailbox as `ana@example.com`, while a name
+/// with a dot at an end or two in a row does.
 fn unquote_address(address: &str) -> Cow<'_, str> {
     let unquoted = address.strip_prefix('"').and_then(|rest| {
         let (name, domain) = rest.rsplit_once("\"@")?;
         let plain =
             |char: char| char.is_ascii_alphanumeric() || "!#$%&'*+-/=?^_`{|}~.".contains(char);
-        let valid = !name.is_empty() && name.chars().all(plain);
+        let valid = name
+            .split('.')
+            .all(|part| !part.is_empty() && part.chars().all(plain));
         valid.then(|| format!("{name}@{domain}"))
     });
     unquoted.map_or(Cow::Borrowed(address), Cow::Owned)
@@ -760,6 +763,9 @@ mod tests {
             ("\"abuse\"@example.com", "Ana@Example.com"),
             ("\"b o\"@example.com", "\"b o\"@example.com"),
             ("\"\"@example.com", "\"\"@example.com"),
+            ("\"b.o\"@example.com", "b.o@example.com"),
+            ("\"bo.\"@example.com", "\"bo.\"@example.com"),
+            ("\"b..o\"@example.com", "\"b..o\"@example.com"),
             (
                 "\"ana\"@evil.example\"@example.com",
                 "\"ana\"@evil.example\"@example.com",

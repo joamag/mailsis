@@ -141,13 +141,13 @@ impl EmailAuthTransformer {
             !is_aligned(domain, &sender_domain)
         });
 
-        // Ask the DNS for everything at once, with the DMARC record too, which is
-        // then found in the cache of the resolver
+        // Ask the DNS for everything at once, looking for the DMARC record on
+        // its own too, as the library takes a failure of the DNS for no record
         let (spf_output, (own_output, own_late), (others_output, _), dmarc_record) = tokio::join!(
             self.verify_spf(message, client_ip, helo_domain),
             self.verify_dkim(&own),
             self.verify_dkim(&others),
-            self.lookup::<Dmarc>(format!("_dmarc.{sender_domain}")),
+            self.find_dmarc(&sender_domain),
         );
         let spf_str = format_spf_result(spf_output.result());
         info!(
@@ -195,16 +195,18 @@ impl EmailAuthTransformer {
             dmarc_str = "temperror";
         }
 
-        // Tell a domain without a record from one whose record the DNS failed to
-        // give, unless the message is from the domain anyway
+        // The record is unknown when the DNS failed to give it, in either of the
+        // two times it was looked for, which only matters to a message that
+        // isn't shown to be from the domain
         let own_pass = own_output
             .iter()
             .any(|output| output.result() == &DkimResult::Pass)
             || is_aligned(&from_domain, &sender_domain) && spf_output.result() == SpfResult::Pass;
-        if dmarc_str == "none"
-            && !own_pass
-            && dmarc_record.is_err_and(|error| is_dns_failure(&error))
-        {
+        let found = dmarc_output.dmarc_record().is_some();
+        let unknown = dmarc_record
+            .as_ref()
+            .map_or(true, |domain| domain.is_some() && !found);
+        if unknown && !own_pass && matches!(dmarc_str, "none" | "fail") {
             dmarc_str = "temperror";
         }
         info!(
@@ -223,7 +225,14 @@ impl EmailAuthTransformer {
                 "Not accepted with senders of several domains".to_string(),
             ))
         } else {
-            self.refusal(&dmarc_output, dmarc_str).await
+            // The record of a domain above has a policy of its own for the ones
+            // below that have none
+            let own = matches!(&dmarc_record, Ok(Some(domain)) if *domain == sender_domain);
+            let asked = match dmarc_output.dmarc_record() {
+                Some(record) if !unknown => asks_rejection(record, own),
+                _ => true,
+            };
+            asked.then(|| refusal(&sender_domain, dmarc_str)).flatten()
         };
 
         let header_domain = header_token(&sender_domain);
@@ -299,43 +308,29 @@ impl EmailAuthTransformer {
         }
     }
 
-    /// Returns why a message with the given DMARC result is refused, or nothing
-    /// when it is taken in.
+    /// Finds the domain whose DMARC record is the one of the given domain, which
+    /// is the domain itself or one above it, or nothing when there is none.
     ///
-    /// A message that couldn't be checked for now is refused for now too, so that
-    /// it is sent again, unless its domain doesn't ask for the ones that fail to
-    /// be refused.
-    async fn refusal(&self, output: &DmarcOutput, result: &str) -> Option<HandlerError> {
-        let domain = header_token(output.domain());
-        let asked = match output.dmarc_record() {
-            Some(record) => self.asks_rejection(record, output.domain()).await,
-            None => true,
+    /// Returns an error when the DNS failed to tell.
+    async fn find_dmarc(&self, domain: &str) -> mail_auth::Result<Option<String>> {
+        // Leave out the domains between a long one and its last 4 labels, as
+        // the standard and the library do
+        let labels: Vec<&str> = domain.split('.').collect();
+        let above = (2..labels.len().min(5)).rev();
+        let above = above.map(|count| labels[labels.len() - count..].join("."));
+        let search = async {
+            for name in std::iter::once(domain.to_string()).chain(above) {
+                match self.lookup::<Dmarc>(format!("_dmarc.{name}")).await {
+                    Ok(()) => return Ok(Some(name)),
+                    Err(error) if is_dns_failure(&error) => return Err(error),
+                    Err(_) => {}
+                }
+            }
+            Ok(None)
         };
-        match result {
-            "fail" if asked => Some(HandlerError::Rejected(format!(
-                "Not accepted due to the DMARC policy of {domain}"
-            ))),
-            "temperror" if asked => Some(HandlerError::Connection(format!(
-                "Failed to check the sender from {domain}"
-            ))),
-            _ => None,
-        }
-    }
-
-    /// Tells whether a DMARC record asks for the messages of a domain that fail
-    /// to be refused, all of them.
-    ///
-    /// The record may be the one of the organization, which has a policy
-    /// of its own for the subdomains without a record.
-    async fn asks_rejection(&self, record: &Dmarc, domain: &str) -> bool {
-        let own = record.p == record.sp
-            || organization(domain) == domain
-            || self
-                .lookup::<Dmarc>(format!("_dmarc.{domain}"))
-                .await
-                .is_ok();
-        let policy = if own { record.p } else { record.sp };
-        policy == Policy::Reject && record.pct == 100 && !record.t
+        timeout(CHECK_TIME, search)
+            .await
+            .unwrap_or_else(|_| Err(Error::DnsError("timeout".to_string())))
     }
 }
 
@@ -442,6 +437,31 @@ fn dmarc_verdict(output: &DmarcOutput) -> &'static str {
         Some(_) => "fail",
         None => "none",
     }
+}
+
+/// Returns why a message with the given DMARC result is refused where the ones
+/// that fail are, or nothing when it is taken in.
+///
+/// A message that couldn't be checked for now is refused for now too, so that
+/// it is sent again.
+fn refusal(domain: &str, result: &str) -> Option<HandlerError> {
+    let domain = header_token(domain);
+    match result {
+        "fail" => Some(HandlerError::Rejected(format!(
+            "Not accepted due to the DMARC policy of {domain}"
+        ))),
+        "temperror" => Some(HandlerError::Connection(format!(
+            "Failed to check the sender from {domain}"
+        ))),
+        _ => None,
+    }
+}
+
+/// Tells whether a DMARC record asks for the messages that fail to be refused,
+/// all of them, whether it is the domain's `own` or of one above it.
+fn asks_rejection(record: &Dmarc, own: bool) -> bool {
+    let policy = if own { record.p } else { record.sp };
+    policy == Policy::Reject && record.pct == 100 && !record.t
 }
 
 fn format_spf_result(result: SpfResult) -> &'static str {
@@ -752,26 +772,76 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_asks_rejection() {
-        let transformer =
-            strict_transformer(&[("_dmarc.own.shop.example", dmarc("v=DMARC1; p=reject"))]).await;
-        for (text, domain, expected) in [
-            ("v=DMARC1; p=reject", "shop.example", true),
-            ("v=DMARC1; p=reject", "eu.shop.example", true),
-            ("v=DMARC1; p=quarantine", "shop.example", false),
-            ("v=DMARC1; p=none", "shop.example", false),
-            ("v=DMARC1; p=reject; pct=10", "shop.example", false),
-            ("v=DMARC1; p=reject; t=y", "shop.example", false),
-            // The policy for the subdomains is only theirs, and only for the
-            // ones without a record
-            ("v=DMARC1; p=reject; sp=none", "shop.example", true),
-            ("v=DMARC1; p=reject; sp=none", "eu.shop.example", false),
-            ("v=DMARC1; p=reject; sp=none", "own.shop.example", true),
-            ("v=DMARC1; p=none; sp=reject", "shop.example", false),
-            ("v=DMARC1; p=none; sp=reject", "eu.shop.example", true),
+    async fn test_check_policy() {
+        let transformer = strict_transformer(&[
+            ("_dmarc.shop.example", dmarc("v=DMARC1; p=reject; sp=none")),
+            ("_dmarc.own.shop.example", dmarc("v=DMARC1; p=reject")),
+            ("_dmarc.lax.example", dmarc("v=DMARC1; p=none; sp=reject")),
+            (
+                "_dmarc.own.lax.example",
+                dmarc("v=DMARC1; p=none; sp=reject"),
+            ),
+            ("_dmarc.broken.example", failure()),
+            ("_dmarc.lost.shop.example", failure()),
+        ])
+        .await;
+
+        // The policy for the subdomains is only for the ones without a record
+        for (domain, expected) in [
+            ("shop.example", rejected("shop.example")),
+            ("eu.shop.example", None),
+            ("own.shop.example", rejected("own.shop.example")),
+            ("lax.example", None),
+            ("eu.lax.example", rejected("eu.lax.example")),
+            ("own.lax.example", None),
+            ("free.example", None),
+            // A record that the DNS fails to give may be the one that counts
+            ("eu.broken.example", deferred("eu.broken.example")),
+            ("lost.shop.example", deferred("lost.shop.example")),
         ] {
-            let asked = transformer.asks_rejection(&record(text), domain).await;
-            assert_eq!(asked, expected, "{text} {domain}");
+            let raw = format!("From: a@{domain}\r\n\r\nBody\r\n");
+            let (_, refusal) = check(&transformer, "x@evil.example", ALLOWED, &raw).await;
+            assert_eq!(refusal, expected, "{domain}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_find_dmarc() {
+        let transformer = strict_transformer(&[
+            ("_dmarc.shop.example", dmarc("v=DMARC1; p=reject")),
+            ("_dmarc.d.e.f.shop.example", dmarc("v=DMARC1; p=reject")),
+            ("_dmarc.broken.example", failure()),
+        ])
+        .await;
+        for (domain, expected) in [
+            ("shop.example", Some("shop.example")),
+            ("eu.shop.example", Some("shop.example")),
+            // The ones between a long domain and its last 4 labels are left out
+            ("a.b.c.d.e.f.shop.example", Some("shop.example")),
+            ("other.example", None),
+            ("", None),
+        ] {
+            let found = transformer.find_dmarc(domain).await.unwrap();
+            assert_eq!(found.as_deref(), expected, "{domain}");
+        }
+        assert!(transformer.find_dmarc("eu.broken.example").await.is_err());
+    }
+
+    #[test]
+    fn test_asks_rejection() {
+        for (text, own, expected) in [
+            ("v=DMARC1; p=reject", true, true),
+            ("v=DMARC1; p=reject", false, true),
+            ("v=DMARC1; p=quarantine", true, false),
+            ("v=DMARC1; p=none", true, false),
+            ("v=DMARC1; p=reject; pct=10", true, false),
+            ("v=DMARC1; p=reject; t=y", true, false),
+            ("v=DMARC1; p=reject; sp=none", true, true),
+            ("v=DMARC1; p=reject; sp=none", false, false),
+            ("v=DMARC1; p=none; sp=reject", true, false),
+            ("v=DMARC1; p=none; sp=reject", false, true),
+        ] {
+            assert_eq!(asks_rejection(&record(text), own), expected, "{text} {own}");
         }
     }
 

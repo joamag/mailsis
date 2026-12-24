@@ -941,8 +941,8 @@ async fn handle_stream<A: AuthEngine + 'static>(
 
     loop {
         // Send the replies to the commands that came together at once, before
-        // waiting for more
-        if reader.buffer().is_empty() {
+        // waiting for more, as for the rest of a command that came in part
+        if !reader.buffer().contains(&b'\n') {
             writer.flush().await?;
         }
         let (command, argument) = session.read_command(&mut reader, &mut line).await;
@@ -1008,7 +1008,7 @@ async fn handle_tls_stream<A: AuthEngine + 'static>(
     let mut line = String::with_capacity(4096);
 
     loop {
-        if reader.buffer().is_empty() {
+        if !reader.buffer().contains(&b'\n') {
             writer.flush().await?;
         }
         let (command, argument) = session.read_command(&mut reader, &mut line).await;
@@ -2293,6 +2293,15 @@ mod tests {
         .await;
         assert_eq!(output, replies);
 
+        // Nor is a reply held back by the start of the next command
+        let output = read("One\r\n.\r\nNO", "accepted\r\n").await;
+        assert_eq!(output, "250 Message accepted\r\n");
+        read(
+            "OP\r\nMAIL FROM:<a@b.c>\r\nRCPT TO:<d@e.f>\r\nDATA\r\n",
+            "<CR><LF>\r\n",
+        )
+        .await;
+
         // A message and the commands of the next one can come together too
         let output = read(
             "One\r\n.\r\nMAIL FROM:<a@b.c>\r\nRCPT TO:<d@e.f>\r\nDATA\r\n",
@@ -2301,7 +2310,7 @@ mod tests {
         .await;
         assert_eq!(output, format!("250 Message accepted\r\n{replies}"));
         read("Two\r\n.\r\nQUIT\r\n", "221 Bye\r\n").await;
-        assert_eq!(handler.messages.lock().unwrap().len(), 2);
+        assert_eq!(handler.messages.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]
