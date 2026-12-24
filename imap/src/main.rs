@@ -372,10 +372,12 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
             .map(|(idx, msg)| (msg, idx))
             .collect();
 
-        // Read the content only when it is asked for
-        let content = parts[4..]
-            .iter()
-            .any(|part| part.trim_start_matches('(').starts_with("BODY"));
+        // Read the content only when it is asked for, or needed for its size
+        // when there is no index to tell it
+        let content = parts[4..].iter().any(|part| {
+            let part = part.trim_matches(['(', ')']);
+            part.starts_with("BODY") || part == "RFC822.SIZE" && entries.is_none()
+        });
 
         for message in messages_range {
             let index = message_indices[&message];
@@ -402,7 +404,11 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
                             None => b"FLAGS (\\Unseen)".to_vec(),
                         }),
                         "RFC822.SIZE" => {
-                            Some(format!("RFC822.SIZE {}", message.len()).into_bytes())
+                            let size = match &entries {
+                                Some(entries) => entries[index].size as usize,
+                                None => contents.len(),
+                            };
+                            Some(format!("RFC822.SIZE {size}").into_bytes())
                         }
                         "BODY.PEEK[HEADER.FIELDS" => {
                             Some(literal("BODY[HEADER.FIELDS (To From Subject)]", &contents))
@@ -1147,6 +1153,35 @@ mod tests {
             .unwrap();
         assert!(first.seen);
         assert!(!second.seen);
+    }
+
+    #[tokio::test]
+    async fn test_imap_uid_fetch_size() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        session.mailbox = Some("INBOX".to_string());
+        let index = session.index.clone().unwrap();
+        index.sync("user@example.com").await.unwrap();
+        let entries = index
+            .entries("user@example.com", Folder::Inbox)
+            .await
+            .unwrap();
+        let raw = index.raw("user@example.com", &entries[0].id).await.unwrap();
+
+        // The size is the one of the email, told by the index when there is one
+        for indexed in [true, false] {
+            if !indexed {
+                session.index = None;
+            }
+            let mut output = Vec::new();
+            let parts = vec!["A1", "UID", "FETCH", "1:9", "(RFC822.SIZE)"];
+            session
+                .handle_uid_fetch(&mut output, "A1", &parts)
+                .await
+                .unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(&format!("RFC822.SIZE {})", raw.len())));
+        }
     }
 
     #[tokio::test]

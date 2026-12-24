@@ -1,6 +1,16 @@
 use std::{
-    collections::HashSet, error::Error, io, mem::take, net::IpAddr, path::PathBuf, str::FromStr,
-    sync::Arc, time::Duration,
+    collections::{HashMap, HashSet},
+    error::Error,
+    io,
+    mem::take,
+    net::{IpAddr, Ipv6Addr},
+    path::PathBuf,
+    str::FromStr,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -31,6 +41,14 @@ const SESSION_TIME: Duration = Duration::from_secs(60 * 60);
 /// Most sessions open at once.
 const SESSIONS: usize = 100;
 
+/// Most sessions of a client open at once, so that one leaves room for the
+/// others.
+const CLIENT_SESSIONS: usize = 20;
+
+/// Most commands refused in a session, which ends there, so that it can't
+/// try addresses one after the other to find the users.
+const REFUSALS: usize = 20;
+
 /// Longest line of a command, in bytes.
 const LINE_LENGTH: u64 = 4096;
 
@@ -50,6 +68,58 @@ const RECIPIENTS: usize = 100;
 
 /// Reply to a message larger than the limit.
 const TOO_LARGE: &str = "Message exceeds the maximum size";
+
+/// The sessions open of each client.
+///
+/// The clients of IPv6 are counted by network, as each one is given a whole
+/// network of addresses to use.
+#[derive(Debug, Default)]
+struct Sessions {
+    open: Mutex<HashMap<IpAddr, usize>>,
+}
+
+impl Sessions {
+    /// Counts a session of a client until the value returned is dropped, or
+    /// returns nothing when the client has too many already.
+    fn open(self: &Arc<Self>, client: IpAddr) -> Option<OpenSession> {
+        let client = match client {
+            IpAddr::V6(address) => {
+                let network = u128::from(address) >> 64 << 64;
+                IpAddr::V6(Ipv6Addr::from(network))
+            }
+            client => client,
+        };
+        let mut open = self.open.lock().unwrap();
+        let count = open.entry(client).or_insert(0);
+        if *count >= CLIENT_SESSIONS {
+            return None;
+        }
+        *count += 1;
+        Some(OpenSession {
+            sessions: self.clone(),
+            client,
+        })
+    }
+}
+
+/// A session counted in [`Sessions`] for as long as it is open.
+#[derive(Debug)]
+struct OpenSession {
+    sessions: Arc<Sessions>,
+    client: IpAddr,
+}
+
+impl Drop for OpenSession {
+    fn drop(&mut self) {
+        let mut open = self.sessions.open.lock().unwrap();
+        if let Some(count) = open.get_mut(&self.client) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.client);
+            }
+        }
+    }
+}
 
 /// Represents a single SMTP session, created for each incoming connection.
 ///
@@ -73,6 +143,8 @@ struct SMTPSession<A: AuthEngine> {
     max_lines: usize,
     proxied: bool,
     throttle: Arc<Throttle>,
+    sessions: Arc<Sessions>,
+    refusals: AtomicUsize,
 }
 
 impl<A: AuthEngine + Default> SMTPSession<A> {
@@ -99,6 +171,8 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             max_lines: LINES,
             proxied: false,
             throttle: Arc::new(Throttle::default()),
+            sessions: Arc::new(Sessions::default()),
+            refusals: AtomicUsize::new(0),
         }
     }
 
@@ -140,14 +214,10 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
                 }
             }
             "MAIL" => {
-                if let Some(value) = arg {
-                    self.handle_mail(writer, value).await?;
-                }
+                self.handle_mail(writer, arg.unwrap_or_default()).await?;
             }
             "RCPT" => {
-                if let Some(value) = arg {
-                    self.handle_rcpt(writer, value).await?;
-                }
+                self.handle_rcpt(writer, arg.unwrap_or_default()).await?;
             }
             "DATA" => {
                 self.handle_data(reader, writer).await?;
@@ -227,7 +297,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
                 .as_ref()
                 .is_some_and(|key| !self.throttle.allowed(key, CLIENT_FAILURES, now));
         if throttled {
-            warn!(username = %username.trim(), "Authentication throttled");
+            warn!(username = ?username.trim(), "Authentication throttled");
             self.write_response(writer, 454, "Too many failures, try again later")
                 .await;
             return Ok(());
@@ -244,7 +314,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
                 .await;
             self.authenticated = true;
         } else {
-            warn!(username = %username.trim(), "Authentication failed");
+            warn!(username = ?username.trim(), "Authentication failed");
             self.throttle.fail(&address_key, now);
             if let Some(key) = &client_key {
                 self.throttle.fail(key, now);
@@ -382,12 +452,13 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         let incoming = IncomingMessage {
             from,
             rcpts,
-            raw: data,
+            raw: Arc::new(data),
             // Leave out the address of a user, who is no server of the
             // domain they write from and would fail its checks
             client_ip: self.client_ip.filter(|_| !self.authenticated),
             helo_domain: self.helo_domain.clone(),
             received: Some(self.received_header()),
+            ..Default::default()
         };
         let (code, reply) = self.route(&incoming).await;
         self.write_response(writer, code, &reply).await;
@@ -416,6 +487,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
         let mut fits = true;
         let mut chunk = Vec::new();
         let mut line_start = true;
+        let mut feed = true;
         let mut carriage = false;
 
         loop {
@@ -433,9 +505,11 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
                 Some(content) if line_start => content,
                 _ => &chunk[..],
             };
+            // Count the lines that end in LF alone too, as the parser does,
+            // though they never end the message
             size = size.saturating_add(content.len());
-            lines += usize::from(line_start);
-            headers = headers && !(line_start && content == b"\r\n");
+            lines += usize::from(feed);
+            headers = headers && !(feed && matches!(content, b"\r\n" | b"\n"));
             fits = fits
                 && size <= self.max_size
                 && lines <= self.max_lines
@@ -446,6 +520,7 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
                 data = Vec::new();
             }
 
+            feed = chunk.ends_with(b"\n");
             line_start = chunk.ends_with(b"\r\n") || (carriage && chunk == b"\n");
             carriage = chunk.ends_with(b"\r");
         }
@@ -456,38 +531,57 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
     /// Routes a message to each of its recipients, returning the SMTP reply
     /// `(code, message)` that tells the client whether it was taken in.
     ///
-    /// The client is asked to send the message again when it couldn't be
-    /// stored for one of them, as once accepted nobody else keeps it.
+    /// The single reply is for all of them, so a message that one doesn't take
+    /// in is stored for none, and the client is asked to send it again when it
+    /// couldn't be stored for one, as once accepted nobody else keeps it.
     async fn route(&self, incoming: &IncomingMessage) -> (u16, String) {
-        let mut delivered = false;
-        let mut refused = None;
-        let mut failed = false;
+        let later = || (451, "Message not stored, try again later".to_string());
+        let mut messages = Vec::with_capacity(incoming.rcpts.len());
         for rcpt in &incoming.rcpts {
-            let handler = self.router.resolve(rcpt);
-            info!(
-                from = %incoming.from,
-                recipient = %rcpt,
-                handler = handler.name(),
-                "Routing email"
-            );
             let mut message = incoming.to_email_message(rcpt);
-            match self.router.route(&mut message).await {
-                Ok(()) => delivered = true,
+            match self.router.prepare(&mut message).await {
+                Ok(()) => messages.push(message),
                 Err(HandlerError::Rejected(reason)) => {
                     warn!(recipient = %rcpt, reason = %reason, "Email refused");
-                    refused = Some(reason);
+                    return (550, reason);
                 }
                 Err(error) => {
-                    error!(recipient = %rcpt, error = %error, "Failed to route email");
-                    failed = true;
+                    warn!(recipient = %rcpt, error = %error, "Email refused for now");
+                    return later();
                 }
             }
         }
-        match refused {
-            _ if failed => (451, "Message not stored, try again later".to_string()),
-            Some(reason) if !delivered => (550, reason),
-            _ => (250, "Message accepted".to_string()),
+
+        let mut failed = false;
+        for message in &messages {
+            let handler = self.router.resolve(&message.to);
+            info!(
+                from = %message.from,
+                recipient = %message.to,
+                handler = handler.name(),
+                "Routing email"
+            );
+            if let Err(error) = handler.handle(message).await {
+                error!(recipient = %message.to, error = %error, "Failed to route email");
+                failed = true;
+            }
         }
+        if failed {
+            return later();
+        }
+        (250, "Message accepted".to_string())
+    }
+
+    /// Tells whether the session ends after a command, as it does after
+    /// `QUIT`, and after too many commands were refused.
+    async fn is_over<W: AsyncWrite + Unpin>(&self, writer: &mut W, command: &str) -> bool {
+        if self.refusals.load(Ordering::Relaxed) >= REFUSALS {
+            warn!(client = ?self.client_ip, "Session ended: too many commands refused");
+            self.write_response(writer, 421, "Too many errors, try again later")
+                .await;
+            return true;
+        }
+        command == "QUIT"
     }
 
     /// Returns the value of the `Received` trace header for a message of
@@ -588,6 +682,9 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
             code = code,
             ">> {code}{separator}{message}"
         );
+        if code >= 500 {
+            self.refusals.fetch_add(1, Ordering::Relaxed);
+        }
         writer
             .write_all(format!("{code}{separator}{message}\r\n").as_bytes())
             .await
@@ -623,8 +720,8 @@ impl<A: AuthEngine + Default> SMTPSession<A> {
 /// It will listen for incoming connections on the specified port and handle them
 /// using the [`handle_smtp_session`] function.
 ///
-/// It will also spawn a task to handle the email routing, this is a long running
-/// task that will run until the program is terminated.
+/// Each connection is handled in a task of its own, which routes the emails
+/// received before telling the client that they were accepted.
 #[tokio::main(flavor = "multi_thread", worker_threads = 16)]
 async fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt()
@@ -716,7 +813,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             error
         })?;
     let throttle = Arc::new(Throttle::default());
-    let sessions = Arc::new(Semaphore::new(SESSIONS));
+    let permits = Arc::new(Semaphore::new(SESSIONS));
+    let sessions = Arc::new(Sessions::default());
 
     let auth_required = smtp.auth_required;
     info!(address = %listening, hostname = %smtp.hostname, "Mailsis-SMTP started");
@@ -726,7 +824,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             error!(error = %error, "Failed to accept connection");
             error
         })?;
-        let Ok(permit) = sessions.clone().try_acquire_owned() else {
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
             warn!(peer = %addr, "Connection refused: too many sessions");
             let _ = stream.try_write(b"421 Too many connections, try again later\r\n");
             continue;
@@ -743,6 +841,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         session.port = Some(port);
         session.max_size = smtp.max_size;
         session.proxied = proxies.contains(&peer);
+        session.sessions = sessions.clone();
         session.throttle = throttle.clone();
         tokio::spawn(async move {
             let _permit = permit;
@@ -796,6 +895,18 @@ async fn handle_stream<A: AuthEngine + 'static>(
         debug!(client = ?session.client_ip, "Client address taken from the proxy");
     }
 
+    // Count the session of the client until it ends, once its address is known
+    let open = session
+        .client_ip
+        .map(|client| session.sessions.open(client));
+    if let Some(None) = open {
+        warn!(client = ?session.client_ip, "Session refused: too many of the client");
+        session
+            .write_response(&mut writer, 421, "Too many connections, try again later")
+            .await;
+        return Ok(());
+    }
+
     let greeting = format!("{} ESMTP Mailsis", session.hostname);
     session.write_response(&mut writer, 220, &greeting).await;
 
@@ -844,7 +955,7 @@ async fn handle_stream<A: AuthEngine + 'static>(
             }
         }
 
-        if command == "QUIT" {
+        if session.is_over(&mut writer, &command).await {
             break;
         }
     }
@@ -878,7 +989,7 @@ async fn handle_tls_stream<A: AuthEngine + 'static>(
             )
             .await?;
 
-        if command == "QUIT" {
+        if session.is_over(&mut writer, &command).await {
             break;
         }
     }
@@ -911,13 +1022,32 @@ fn parse_path<'a>(value: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
     }
     let rest = value[prefix.len()..].trim();
     let (address, parameters) = match rest.strip_prefix('<') {
-        Some(rest) => rest.split_once('>')?,
-        None => rest.split_once(' ').unwrap_or((rest, "")),
+        Some(rest) => {
+            let end = find_unquoted(rest, |char| char == '>')?;
+            (&rest[..end], &rest[end + 1..])
+        }
+        None => rest.split_at(find_unquoted(rest, |char| char == ' ').unwrap_or(rest.len())),
     };
-    let valid = address
-        .chars()
-        .all(|char| !char.is_whitespace() && !char.is_control());
+    let valid = !address.chars().any(char::is_control)
+        && find_unquoted(address, char::is_whitespace).is_none();
     valid.then_some((address, parameters.trim()))
+}
+
+/// Finds the first character that matches outside of the quotes that the name
+/// in an address may have, as in `"first last"@example.com`.
+fn find_unquoted(value: &str, matches: impl Fn(char) -> bool) -> Option<usize> {
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, char) in value.char_indices() {
+        match char {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            _ if !quoted && matches(char) => return Some(index),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Reads the address of the client from the line that a proxy sends first, in
@@ -992,7 +1122,9 @@ mod tests {
 
     impl MessageTransformer for RefuseTransformer {
         fn transform<'a>(&'a self, message: &'a mut EmailMessage) -> TransformFuture<'a> {
-            Box::pin(async move { message.refused = Some("Not wanted".to_string()) })
+            Box::pin(async move {
+                message.refused = Some(HandlerError::Rejected("Not wanted".to_string()));
+            })
         }
 
         fn name(&self) -> &str {
@@ -1061,6 +1193,32 @@ mod tests {
         session.handle_data(&mut reader, &mut output).await.unwrap();
         let output = String::from_utf8(output).unwrap();
         output.lines().last().unwrap().to_string()
+    }
+
+    #[test]
+    fn test_sessions_open() {
+        let sessions = Arc::new(Sessions::default());
+        let address = |value: &str| value.parse::<IpAddr>().unwrap();
+        let mut open = Vec::new();
+        for index in 0..CLIENT_SESSIONS {
+            // Every address of a network of IPv6 is the same client
+            open.push(sessions.open(address("10.0.0.1")).unwrap());
+            open.push(
+                sessions
+                    .open(address(&format!("2001:db8::{index:x}")))
+                    .unwrap(),
+            );
+        }
+        assert!(sessions.open(address("10.0.0.1")).is_none());
+        assert!(sessions.open(address("2001:db8::ffff:1")).is_none());
+        assert!(sessions.open(address("10.0.0.2")).is_some());
+        assert!(sessions.open(address("2001:db8:0:1::1")).is_some());
+
+        // A session that ends makes room, and nothing is kept of the last one
+        open.truncate(1);
+        assert!(sessions.open(address("10.0.0.1")).is_some());
+        open.clear();
+        assert!(sessions.open.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1666,6 +1824,10 @@ mod tests {
             (format!("Subject: {long}\r\n\r\nBody\r\n"), false),
             ("\r\n".repeat(100), true),
             ("\r\n".repeat(101), false),
+            // The parser takes a bare LF for the end of a line too
+            ("\n".repeat(99) + "\r\n", true),
+            ("\n".repeat(100) + "\r\n", false),
+            (format!("Subject: Hi\n\n{long}\r\n"), true),
         ] {
             let input = format!("{input}.\r\n");
             let mut reader = BufReader::new(input.as_bytes());
@@ -1717,34 +1879,53 @@ mod tests {
         let mut session = SMTPSession::new(auth_engine, false, router, None);
 
         // A message that couldn't be stored for someone is asked for again,
-        // and one that was refused for some is still accepted for the others
-        for (rcpts, reply) in [
+        // and one that is refused for someone is stored for nobody
+        for (rcpts, reply, stored) in [
             (
                 &["a@example.com", "b@example.com"][..],
                 "250 Message accepted",
+                2,
             ),
             (
                 &["a@full.example.com"],
                 "451 Message not stored, try again later",
+                0,
             ),
             (
-                &[
-                    "a@example.com",
-                    "a@full.example.com",
-                    "a@strict.example.com",
-                ],
+                &["a@example.com", "a@full.example.com"],
                 "451 Message not stored, try again later",
+                1,
             ),
-            (&["a@strict.example.com"], "550 Not wanted"),
+            (&["a@strict.example.com"], "550 Not wanted", 0),
             (
                 &["a@strict.example.com", "a@example.com"],
-                "250 Message accepted",
+                "550 Not wanted",
+                0,
             ),
         ] {
             let input = b"Subject: Hi\r\n\r\nBody\r\n.\r\n";
             assert_eq!(send_data(&mut session, rcpts, input).await, reply);
+            assert_eq!(take(&mut *handler.messages.lock().unwrap()).len(), stored);
         }
-        assert_eq!(handler.messages.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn test_route_again() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let (router, handler) = test_router_handler();
+        let mut session = SMTPSession::new(auth_engine, false, router, None);
+
+        // The copy already stored is replaced when the message comes again, as
+        // it does after it couldn't be stored for the other recipient
+        let input = b"Message-ID: <one@example.org>\r\n\r\nBody\r\n.\r\n";
+        for _ in 0..2 {
+            let rcpts = ["a@example.com", "a@full.example.com"];
+            let reply = send_data(&mut session, &rcpts, input).await;
+            assert!(reply.starts_with("451"));
+        }
+        let messages = handler.messages.lock().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].id, messages[1].id);
     }
 
     #[test]
@@ -1909,6 +2090,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_handle_command_dispatch_without_argument() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
+
+        for command in ["MAIL", "RCPT"] {
+            let mut reader = BufReader::new(&b""[..]);
+            let mut output = Vec::new();
+            session
+                .handle_command(&mut reader, &mut output, &mut String::new(), command, None)
+                .await
+                .unwrap();
+            assert_eq!(output, b"501 Syntax error in parameters or arguments\r\n");
+        }
+    }
+
+    #[tokio::test]
     async fn test_handle_command_dispatch_noop() {
         let auth_engine = Arc::new(MemoryAuthEngine::new());
         let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
@@ -1983,6 +2180,42 @@ mod tests {
         assert!(output.starts_with("220 mx.example.com ESMTP Mailsis\r\n250-mx.example.com "));
         assert!(output.ends_with("250 Message accepted\r\n221 Bye\r\n"));
         assert_eq!(handler.messages.lock().unwrap()[0].to, "d@e.f");
+    }
+
+    #[tokio::test]
+    async fn test_handle_smtp_session_refusals() {
+        let auth_engine = Arc::new(MemoryAuthEngine::new());
+        let session = SMTPSession::new(auth_engine, false, test_router(), None);
+
+        // The commands accepted in between don't let the others go on
+        let input = "NOOP\r\nGUESS\r\n".repeat(REFUSALS + 5);
+        let output = run_session(session, &input).await;
+        assert_eq!(output.matches("502 ").count(), REFUSALS);
+        assert_eq!(output.matches("250 ").count(), REFUSALS);
+        assert!(output.ends_with("421 Too many errors, try again later\r\n"));
+    }
+
+    #[tokio::test]
+    async fn test_handle_smtp_session_too_many() {
+        let sessions = Arc::new(Sessions::default());
+        let client = "10.0.0.7".parse().unwrap();
+        let mut open: Vec<_> = (0..CLIENT_SESSIONS)
+            .map(|_| sessions.open(client).unwrap())
+            .collect();
+        let attempt = || {
+            let auth_engine = Arc::new(MemoryAuthEngine::new());
+            let mut session = SMTPSession::new(auth_engine, false, test_router(), None);
+            session.proxied = true;
+            session.sessions = sessions.clone();
+            run_session(session, "PROXY TCP4 10.0.0.7 10.0.0.1 51000 25\r\nQUIT\r\n")
+        };
+
+        // The client behind the proxy is the one counted
+        let output = attempt().await;
+        assert_eq!(output, "421 Too many connections, try again later\r\n");
+        open.pop();
+        let output = attempt().await;
+        assert!(output.ends_with("221 Bye\r\n"));
     }
 
     #[tokio::test]
@@ -2098,6 +2331,17 @@ mod tests {
             ("FROM:<a@b.c\rBcc: d@e.f>", None),
             ("TO:<a@b.c>", None),
             ("FRO", None),
+            // The name in an address can be anything within quotes
+            (
+                r#"FROM:<"a > b"@c.d> SIZE=1"#,
+                Some((r#""a > b"@c.d"#, "SIZE=1")),
+            ),
+            (
+                r#"FROM:"a \" b"@c.d SIZE=1"#,
+                Some((r#""a \" b"@c.d"#, "SIZE=1")),
+            ),
+            (r#"FROM:<"a b@c.d>"#, None),
+            ("FROM:<\"a\tb\"@c.d>", None),
             // The prefix can end in the middle of a character
             ("FROMé", None),
         ] {
