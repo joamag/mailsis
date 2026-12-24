@@ -6,21 +6,43 @@
 //! [`IncomingMessage`], the SMTP envelope wrapper received before
 //! per-recipient routing.
 
-use std::{borrow::Cow, collections::HashSet, net::IpAddr};
+use std::{
+    collections::HashSet,
+    net::IpAddr,
+    sync::{Arc, OnceLock},
+};
 
+use sha2::{Digest, Sha256};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use crate::parse_raw_headers;
+use crate::{parse_raw_headers, HandlerError};
+
+/// Outcome of the checks of who sent a message, the same for all of its
+/// recipients.
+#[derive(Debug, Clone)]
+pub struct SenderChecks {
+    /// The results, as written in the `Authentication-Results` header.
+    pub results: String,
+
+    /// Why the message is not taken in where the ones that fail the checks
+    /// are refused, or nothing when it is.
+    pub refusal: Option<HandlerError>,
+}
 
 /// Represents an email message for storage operations.
 ///
 /// Headers are stored as an ordered `Vec` (preserving RFC 5322 order and
-/// supporting duplicate headers such as `Received`). A cached `raw` field
-/// holds the full serialized form, with the message kept byte for byte as
-/// it was received; call [`rebuild`](Self::rebuild) after prepending headers
-/// so that [`raw`](Self::raw) reflects the changes.
+/// supporting duplicate headers such as `Received`). The message is kept byte
+/// for byte as it was received, shared by its recipients, and the headers
+/// prepended to it are kept apart; call [`rebuild`](Self::rebuild) after
+/// prepending headers so that [`raw`](Self::raw) reflects the changes.
 #[derive(Debug, Clone)]
 pub struct EmailMessage {
+    /// Identifier under which the message is stored, never one that the
+    /// sender can choose, as it would name the file of another message.
+    pub id: String,
+
     /// Unique message identifier, RFC 5322 message-id format.
     pub message_id: String,
 
@@ -40,9 +62,13 @@ pub struct EmailMessage {
     /// received, prepended by the router when the message is routed.
     pub received: Option<String>,
 
-    /// Reason why a transformer refused the message, which the router then
-    /// doesn't deliver.
-    pub refused: Option<String>,
+    /// Why a transformer refused the message, which the router then doesn't
+    /// deliver.
+    pub refused: Option<HandlerError>,
+
+    /// Outcome of the checks of the sender, made once for the message and
+    /// shared by its recipients.
+    pub checks: Arc<OnceCell<SenderChecks>>,
 
     /// Ordered list of MIME headers (case-preserved keys, trimmed values).
     headers: Vec<(String, String)>,
@@ -50,37 +76,44 @@ pub struct EmailMessage {
     /// Number of headers prepended to the ones of the message as received.
     prepended: usize,
 
-    /// Cached full serialization (prepended headers + message as received).
-    /// Rebuilt via [`rebuild`](Self::rebuild) after header mutations.
-    raw: Vec<u8>,
+    /// Cached serialization of the prepended headers. Rebuilt via
+    /// [`rebuild`](Self::rebuild) after header mutations.
+    prefix: Vec<u8>,
 
-    /// Where the message as received starts in `raw`, never modified itself.
+    /// Message as received, never modified after construction.
     /// Used for byte-exact operations such as DKIM signature verification.
-    original: usize,
+    original: Arc<Vec<u8>>,
 
-    /// Where the body starts in `raw`, after the blank-line separator
-    /// (RFC 5322 body).
+    /// Where the body starts in the message as received, after the
+    /// blank-line separator (RFC 5322 body).
     body: usize,
 }
 
 impl EmailMessage {
     pub fn new(from: String, to: String, raw: impl Into<Vec<u8>>) -> Self {
+        Self::shared(from, to, Arc::new(raw.into()))
+    }
+
+    /// Creates a message whose content is shared with others, such as the
+    /// same message for other recipients.
+    fn shared(from: String, to: String, original: Arc<Vec<u8>>) -> Self {
         let message_id = Uuid::new_v4().to_string();
-        let raw = raw.into();
-        let (headers, content) = parse_raw_headers(&raw);
+        let (headers, content) = parse_raw_headers(&original);
         Self {
+            id: message_id.clone(),
             message_id,
             from,
             to,
             headers,
             prepended: 0,
-            body: raw.len() - content.len(),
-            raw,
-            original: 0,
+            prefix: Vec::new(),
+            body: original.len() - content.len(),
+            original,
             client_ip: None,
             helo_domain: None,
             received: None,
             refused: None,
+            checks: Arc::default(),
         }
     }
 
@@ -96,6 +129,7 @@ impl EmailMessage {
         raw: impl Into<Vec<u8>>,
     ) -> Self {
         let mut msg = Self {
+            id: message_id.clone(),
             message_id,
             ..Self::new(from, to, raw)
         };
@@ -121,16 +155,21 @@ impl EmailMessage {
 
     /// Returns the full serialized email (headers + blank line + content).
     ///
-    /// Returns the cached [`Self::raw`] field. Call [`rebuild`](Self::rebuild) after
-    /// modifying headers to ensure this is up to date.
-    pub fn raw(&self) -> &[u8] {
-        &self.raw
+    /// Call [`rebuild`](Self::rebuild) after modifying headers to ensure this
+    /// is up to date.
+    pub fn raw(&self) -> Vec<u8> {
+        [self.prefix(), self.original_raw()].concat()
     }
 
     /// Returns the full serialized email as text, for where bytes can't be
     /// held, with whatever is not UTF-8 replaced.
-    pub fn raw_text(&self) -> Cow<'_, str> {
-        String::from_utf8_lossy(&self.raw)
+    pub fn raw_text(&self) -> String {
+        String::from_utf8_lossy(&self.raw()).into_owned()
+    }
+
+    /// Returns the serialized headers prepended to the email as received.
+    pub fn prefix(&self) -> &[u8] {
+        &self.prefix
     }
 
     /// Returns the original raw email as received, before any transformer modifications.
@@ -138,12 +177,12 @@ impl EmailMessage {
     /// Use this for byte-exact operations such as DKIM signature verification,
     /// where the original byte sequence must be preserved.
     pub fn original_raw(&self) -> &[u8] {
-        &self.raw[self.original..]
+        &self.original
     }
 
     /// Returns the message body after the header section (RFC 5322 body).
     pub fn body(&self) -> &[u8] {
-        &self.raw[self.body..]
+        &self.original[self.body..]
     }
 
     /// Returns whether the message has any MIME headers.
@@ -158,7 +197,7 @@ impl EmailMessage {
 
     /// Prepends a header to the beginning of the header list.
     ///
-    /// The cached [`raw`](Self::raw) field is **not** updated automatically, call
+    /// The cached [`prefix`](Self::prefix) is **not** updated automatically, call
     /// [`rebuild`](Self::rebuild) once after all header modifications are done
     /// (e.g. after running all transformers via [`MessageTransformer::apply`]).
     pub fn prepend_header(&mut self, name: &str, value: &str) {
@@ -167,8 +206,8 @@ impl EmailMessage {
         self.prepended += 1;
     }
 
-    /// Rebuilds the cached [`raw`](Self::raw) field from the prepended headers and
-    /// the message as received, which is never rewritten.
+    /// Rebuilds the cached [`prefix`](Self::prefix) from the prepended headers, as
+    /// the message as received is never rewritten.
     ///
     /// Call this once after all header modifications are complete so that
     /// [`raw()`](Self::raw) returns the up-to-date serialized form.
@@ -181,15 +220,13 @@ impl EmailMessage {
             prefix.push_str("\r\n");
         }
 
-        // Separate the headers from a message that came without any
-        if self.prepended > 0 && self.prepended == self.headers.len() {
+        // Separate the headers from a message that came without any, nor the
+        // blank line after them
+        if self.prepended > 0 && self.body == 0 {
             prefix.push_str("\r\n");
         }
 
-        self.body = self.body - self.original + prefix.len();
-        let start = prefix.len();
-        self.raw.splice(..self.original, prefix.into_bytes());
-        self.original = start;
+        self.prefix = prefix.into_bytes();
     }
 }
 
@@ -197,7 +234,7 @@ impl EmailMessage {
 ///
 /// Represents a message received over SMTP before it is split into
 /// per-recipient [`EmailMessage`] instances for routing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct IncomingMessage {
     /// Envelope sender address.
     pub from: String,
@@ -206,7 +243,7 @@ pub struct IncomingMessage {
     pub rcpts: HashSet<String>,
 
     /// Raw message data (headers + content).
-    pub raw: Vec<u8>,
+    pub raw: Arc<Vec<u8>>,
 
     /// IP address of the connecting SMTP client.
     pub client_ip: Option<IpAddr>,
@@ -216,15 +253,34 @@ pub struct IncomingMessage {
 
     /// Value of the `Received` trace header for this message.
     pub received: Option<String>,
+
+    /// Outcome of the checks of the sender, shared by the recipients.
+    pub checks: Arc<OnceCell<SenderChecks>>,
+
+    /// Digest of the content, computed once for the recipients.
+    pub digest: OnceLock<String>,
 }
 
 impl IncomingMessage {
     /// Creates an [`EmailMessage`] for a specific recipient from this incoming message.
+    ///
+    /// A message that names itself with a `Message-ID` is stored under a digest
+    /// of its content, sender and recipient, so that when a client sends it again,
+    /// as it does after a failure, it replaces the copy already stored.
     pub fn to_email_message(&self, rcpt: &str) -> EmailMessage {
-        let mut message = EmailMessage::new(self.from.clone(), rcpt.to_string(), self.raw.clone());
+        let mut message =
+            EmailMessage::shared(self.from.clone(), rcpt.to_string(), self.raw.clone());
+        if message.header("Message-ID").is_some() {
+            let digest = self
+                .digest
+                .get_or_init(|| format!("{:x}", Sha256::digest(self.raw.as_slice())));
+            let copy = format!("{digest}\n{}\n{rcpt}", self.from);
+            message.id = format!("{:x}", Sha256::digest(copy));
+        }
         message.client_ip = self.client_ip;
         message.helo_domain = self.helo_domain.clone();
         message.received = self.received.clone();
+        message.checks = self.checks.clone();
         message
     }
 }
@@ -338,6 +394,19 @@ mod tests {
     }
 
     #[test]
+    fn test_email_message_rebuild_without_headers() {
+        // One blank line follows the headers, the one of the message if it
+        // came with it
+        for raw in ["Body\r\n", "\r\nBody\r\n"] {
+            let mut message = EmailMessage::from_raw("from@test.com", "to@test.com", raw);
+            message.prepend_header("X-One", "1");
+            message.rebuild();
+            assert_eq!(message.raw_text(), "X-One: 1\r\n\r\nBody\r\n");
+            assert_eq!(message.body(), b"Body\r\n");
+        }
+    }
+
+    #[test]
     fn test_email_message_original_raw_preserved() {
         let mut message =
             EmailMessage::from_raw("from@test.com", "to@test.com", "Subject: Test\r\n\r\nBody");
@@ -368,10 +437,11 @@ mod tests {
         let incoming = IncomingMessage {
             from: "sender@example.com".to_string(),
             rcpts: HashSet::from(["rcpt@example.com".to_string()]),
-            raw: b"Subject: Test\r\n\r\nBody".to_vec(),
+            raw: Arc::new(b"Subject: Test\r\n\r\nBody".to_vec()),
             client_ip: Some("127.0.0.1".parse().unwrap()),
             helo_domain: Some("mail.example.com".to_string()),
             received: Some("from mail.example.com by localhost with ESMTPS".to_string()),
+            ..Default::default()
         };
 
         let message = incoming.to_email_message("rcpt@example.com");
@@ -392,10 +462,11 @@ mod tests {
         let incoming = IncomingMessage {
             from: "sender@example.com".to_string(),
             rcpts: HashSet::from(["rcpt@example.com".to_string()]),
-            raw: b"Hello".to_vec(),
+            raw: Arc::new(b"Hello".to_vec()),
             client_ip: None,
             helo_domain: None,
             received: None,
+            ..Default::default()
         };
 
         let message = incoming.to_email_message("rcpt@example.com");
@@ -416,10 +487,11 @@ mod tests {
                 "alice@example.com".to_string(),
                 "bob@example.com".to_string(),
             ]),
-            raw: b"Subject: Multi\r\n\r\nBody".to_vec(),
+            raw: Arc::new(b"Subject: Multi\r\n\r\nBody".to_vec()),
             client_ip: Some("10.0.0.1".parse().unwrap()),
             helo_domain: Some("smtp.example.com".to_string()),
             received: None,
+            ..Default::default()
         };
 
         let msg_alice = incoming.to_email_message("alice@example.com");
@@ -437,10 +509,11 @@ mod tests {
         let incoming = IncomingMessage {
             from: "sender@example.com".to_string(),
             rcpts: HashSet::from(["rcpt@example.com".to_string()]),
-            raw: b"Subject: Important Update\r\n\r\nBody content".to_vec(),
+            raw: Arc::new(b"Subject: Important Update\r\n\r\nBody content".to_vec()),
             client_ip: None,
             helo_domain: None,
             received: None,
+            ..Default::default()
         };
 
         let message = incoming.to_email_message("rcpt@example.com");
@@ -449,14 +522,39 @@ mod tests {
     }
 
     #[test]
+    fn test_incoming_message_to_email_message_same_content() {
+        let incoming = |from: &str, raw: &str| IncomingMessage {
+            from: from.to_string(),
+            raw: Arc::new(raw.as_bytes().to_vec()),
+            ..Default::default()
+        };
+        let raw = "Message-ID: <../one@example.org>\r\n\r\nBody";
+        let first = incoming("a@example.org", raw);
+        let id = first.to_email_message("b@example.com").id;
+
+        // The same message sent again is stored in place of the first
+        let again = incoming("a@example.org", raw).to_email_message("b@example.com");
+        assert_eq!(again.id, id);
+        assert!(id.chars().all(|char| char.is_ascii_hexdigit()));
+
+        // Another one is not, even with the same identifier
+        let other = incoming("a@example.org", &raw.replace("Body", "Else"));
+        assert_ne!(other.to_email_message("b@example.com").id, id);
+        assert_ne!(first.to_email_message("c@example.com").id, id);
+        let sender = incoming("x@example.org", raw);
+        assert_ne!(sender.to_email_message("b@example.com").id, id);
+    }
+
+    #[test]
     fn test_incoming_message_to_email_message_generates_unique_ids() {
         let incoming = IncomingMessage {
             from: "sender@example.com".to_string(),
             rcpts: HashSet::from(["rcpt@example.com".to_string()]),
-            raw: b"Body".to_vec(),
+            raw: Arc::new(b"Body".to_vec()),
             client_ip: None,
             helo_domain: None,
             received: None,
+            ..Default::default()
         };
 
         let msg1 = incoming.to_email_message("rcpt@example.com");

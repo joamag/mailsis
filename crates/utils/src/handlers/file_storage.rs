@@ -46,20 +46,20 @@ impl MessageHandler for FileStorageHandler {
     fn handle<'a>(&'a self, message: &'a EmailMessage) -> HandlerFuture<'a> {
         Box::pin(async move {
             debug!(
-                message_id = %message.message_id,
+                id = %message.id,
                 to = %message.to,
                 "Storing email to filesystem"
             );
             self.engine.store(message).await.map_err(|e| {
                 error!(
-                    message_id = %message.message_id,
+                    id = %message.id,
                     error = %e,
                     "Failed to store email to filesystem"
                 );
                 HandlerError::Storage(e.to_string())
             })?;
             info!(
-                message_id = %message.message_id,
+                id = %message.id,
                 from = %message.from,
                 to = %message.to,
                 "Stored email to filesystem"
@@ -137,7 +137,7 @@ mod tests {
 
         let content = handler
             .engine
-            .retrieve("rcpt@example.com", &message.message_id)
+            .retrieve("rcpt@example.com", &message.id)
             .await
             .unwrap();
         let content = String::from_utf8(content).unwrap();

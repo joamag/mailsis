@@ -209,9 +209,19 @@ impl MessageRouter {
     /// before dispatching to the handler. A message without any header is
     /// left as it is, so that the storage still gives it its minimal headers.
     ///
-    /// Returns [`HandlerError::Rejected`] for a recipient who is not taken in,
-    /// and for a message that a transformer refused.
+    /// Returns an error when the message is not taken in for its recipient, as
+    /// [`prepare`](Self::prepare) does.
     pub async fn route(&self, message: &mut EmailMessage) -> HandlerResult<()> {
+        self.prepare(message).await?;
+        self.resolve(&message.to).handle(message).await
+    }
+
+    /// Does everything of [`route`](Self::route) but dispatching the message to
+    /// its handler, to know whether it is taken in before that.
+    ///
+    /// Returns [`HandlerError::Rejected`] for a recipient who is not taken in,
+    /// and the reason of the transformer for a message that one refused.
+    pub async fn prepare(&self, message: &mut EmailMessage) -> HandlerResult<()> {
         if self.is_unknown(&message.to) {
             return Err(HandlerError::Rejected(UNKNOWN_USER.to_string()));
         }
@@ -231,11 +241,7 @@ impl MessageRouter {
 
         let transformers = self.resolve_transformers(&message.to);
         <crate::MessageIdTransformer as MessageTransformer>::apply(transformers, message).await;
-        if let Some(reason) = message.refused.take() {
-            return Err(HandlerError::Rejected(reason));
-        }
-
-        handler.handle(message).await
+        message.refused.take().map_or(Ok(()), Err)
     }
 
     /// Resolves whether authentication is required for a recipient.
@@ -855,6 +861,26 @@ mod tests {
         // Catch-all rule forces auth even when global default is false
         assert!(router.resolve_auth_required("user@whatever.com", false));
         assert!(router.resolve_auth_required("someone@else.net", false));
+    }
+
+    #[tokio::test]
+    async fn test_prepare() {
+        let handler = Arc::new(CountingHandler::new("default"));
+        let router = MessageRouter::new(vec![], handler.clone(), vec![]);
+        let raw = "Subject: Hi\r\n\r\nBody";
+
+        // A message is told to be taken in without reaching its handler
+        let mut message = EmailMessage::from_raw("a@test.com", "user@example.com", raw);
+        router.prepare(&mut message).await.unwrap();
+        assert_eq!(handler.count(), 0);
+        assert!(message.raw_text().starts_with("X-Mailsis-Route: "));
+
+        // The reason of the transformer that refused it is given as it is
+        let late = HandlerError::Connection("Not now".to_string());
+        let mut message = EmailMessage::from_raw("a@test.com", "user@example.com", raw);
+        message.refused = Some(late.clone());
+        assert_eq!(router.route(&mut message).await, Err(late));
+        assert_eq!(handler.count(), 0);
     }
 
     #[tokio::test]

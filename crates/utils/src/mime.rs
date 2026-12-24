@@ -120,10 +120,17 @@ pub fn parse_raw_headers(raw: &[u8]) -> (Vec<(String, String)>, &[u8]) {
 
         // Join a folded line to the value it continues (RFC 5322)
         let folded = line.starts_with(b" ") || line.starts_with(b"\t");
-        if let (true, Some((_, value))) = (folded, headers.last_mut()) {
-            value.push(' ');
+        let full = headers.len() >= HEADERS;
+        if folded {
+            let Some((_, value)) = headers.last_mut() else {
+                // Line continues no header, treat as start of content
+                break;
+            };
+            if !value.is_empty() {
+                value.push(' ');
+            }
             value.push_str(text.trim());
-        } else if let (Some((key, value)), true) = (text.split_once(':'), headers.len() < HEADERS) {
+        } else if let (Some((key, value)), false) = (text.split_once(':'), full) {
             headers.push((key.trim().to_string(), value.trim().to_string()));
         } else {
             // Line is not a header (no colon) and not blank, treat as start of content
@@ -259,9 +266,13 @@ mod tests {
         assert_eq!(content, b"Body");
 
         // A line that continues nothing is no header
-        let (headers, content) = parse_raw_headers(b" folded: x\r\n\r\nBody");
-        assert_eq!(headers, [("folded".to_string(), "x".to_string())]);
-        assert_eq!(content, b"Body");
+        let (headers, content) = parse_raw_headers(b" folded: x\r\nSubject: Hi\r\n\r\nBody");
+        assert!(headers.is_empty());
+        assert_eq!(content, b" folded: x\r\nSubject: Hi\r\n\r\nBody");
+
+        // A value may start on the next line, as a long identifier does
+        let (headers, _) = parse_raw_headers(b"Message-ID:\r\n <a@example.com>\r\n\r\nBody");
+        assert_eq!(headers[0].1, "<a@example.com>");
     }
 
     #[test]

@@ -14,9 +14,6 @@ use crate::{EmailMessage, MessageTransformer, TransformFuture};
 /// If the body already contains a `Message-ID` header, the struct's
 /// [`EmailMessage::message_id`] field is updated to match it. Otherwise, a new header
 /// is prepended using the existing [`EmailMessage::message_id`] and the configured domain.
-///
-/// An existing header that can't name the file of the message, as when it has a `/`,
-/// is preserved without updating the field.
 pub struct MessageIdTransformer {
     domain: String,
 }
@@ -38,10 +35,6 @@ impl MessageTransformer for MessageIdTransformer {
                     .and_then(|s| s.strip_suffix('>'))
                     .unwrap_or(existing_id)
                     .to_string();
-                if !is_file_name(&cleaned) {
-                    debug!(mime_id = %cleaned, "Keeping message_id, as the MIME header names no file");
-                    return;
-                }
                 debug!(
                     old_id = %message.message_id,
                     mime_id = %cleaned,
@@ -62,17 +55,6 @@ impl MessageTransformer for MessageIdTransformer {
     fn name(&self) -> &str {
         "message_id"
     }
-}
-
-/// Tells whether an identifier can name the file of a message, leaving
-/// room for its extension in the 255 bytes of a file name.
-fn is_file_name(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 200
-        && !id.starts_with('.')
-        && id
-            .chars()
-            .all(|char| char.is_ascii_graphic() && char != '/')
 }
 
 #[cfg(test)]
@@ -173,23 +155,21 @@ mod tests {
 
         assert_eq!(message.message_id, "bare-id@example.com");
     }
+
     #[tokio::test]
-    async fn test_keep_message_id_that_names_no_file() {
+    async fn test_sync_message_id_keeps_storage_id() {
         let transformer = MessageIdTransformer::new("example.com".to_string());
-        let long = "x".repeat(201);
-        for id in [
-            "a/b@example.com",
-            "../../a@example.com",
-            ".hidden",
-            "",
-            &long,
-        ] {
-            let raw = format!("Message-ID: <{id}>\r\n\r\nBody");
-            let mut message = EmailMessage::from_raw("a@example.com", "b@example.com", &raw);
-            let original_id = message.message_id.clone();
-            transformer.transform(&mut message).await;
-            assert_eq!(message.message_id, original_id, "{id}");
-            assert_eq!(message.original_raw(), raw.as_bytes());
-        }
+        let mut message = EmailMessage::from_raw(
+            "sender@example.com",
+            "rcpt@example.com",
+            "Message-ID: <../bob_example_com/one>\r\n\r\nBody",
+        );
+        let id = message.id.clone();
+
+        transformer.transform(&mut message).await;
+
+        // The header, which the sender writes, never names the file
+        assert_eq!(message.message_id, "../bob_example_com/one");
+        assert_eq!(message.id, id);
     }
 }

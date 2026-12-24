@@ -13,7 +13,7 @@ pub type HandlerResult<T> = Result<T, HandlerError>;
 pub type HandlerFuture<'a> = Pin<Box<dyn Future<Output = HandlerResult<()>> + Send + 'a>>;
 
 /// Errors that can occur during message handling.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandlerError {
     /// A storage error occurred.
     Storage(String),
@@ -21,7 +21,7 @@ pub enum HandlerError {
     Connection(String),
     /// A serialization error occurred.
     Serialization(String),
-    /// The recipient was refused by a reject handler.
+    /// The message or its recipient was refused, for good.
     Rejected(String),
 }
 

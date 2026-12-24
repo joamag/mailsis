@@ -19,6 +19,7 @@ use tokio::{
     io::AsyncWriteExt,
 };
 use tracing::warn;
+use uuid::Uuid;
 
 use crate::{EmailMessage, EmailMetadata};
 
@@ -173,8 +174,14 @@ async fn write_message(path: &Path, message: &EmailMessage) -> io::Result<()> {
         file.write_all(format!("Date: {}\r\n\r\n", Utc::now().to_rfc2822()).as_bytes())
             .await?;
     }
-    file.write_all(message.raw()).await?;
-
+    // Leave out the blank line of a message without headers, which follows
+    // the ones just added
+    if message.has_headers() {
+        file.write_all(message.prefix()).await?;
+        file.write_all(message.original_raw()).await?;
+    } else {
+        file.write_all(message.body()).await?;
+    }
     file.flush().await?;
 
     // Wait for the disk, as a sender told that the message was taken in
@@ -182,15 +189,32 @@ async fn write_message(path: &Path, message: &EmailMessage) -> io::Result<()> {
     file.sync_all().await
 }
 
+/// Waits for the names of the files of a folder to reach the disk, without
+/// which a message that did is lost all the same.
+#[cfg(unix)]
+async fn sync_folder(path: &Path) -> io::Result<()> {
+    File::open(path).await?.sync_all().await
+}
+
+/// Leaves the names of the files to the system, as only Unix opens a folder.
+#[cfg(not(unix))]
+async fn sync_folder(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 impl StorageEngine for FileStorageEngine {
     async fn store(&self, message: &EmailMessage) -> StorageResult<String> {
         let user_dir = self.user_path(&message.to);
-        fs::create_dir_all(&user_dir).await?;
+        if !fs::try_exists(&user_dir).await? {
+            fs::create_dir_all(&user_dir).await?;
+            sync_folder(&self.base_path).await?;
+        }
 
         // Write to a hidden file and move it into place once complete, so that
-        // a watcher or a sync never reads a message that is half written
-        let file_path = self.message_path(&message.to, &message.message_id);
-        let partial_path = user_dir.join(format!(".{}.partial", message.message_id));
+        // a watcher or a sync never reads a message that is half written, with
+        // a name of its own, as the same message may be coming in twice
+        let file_path = self.message_path(&message.to, &message.id);
+        let partial_path = user_dir.join(format!(".{}.partial", Uuid::new_v4()));
         let stored = match write_message(&partial_path, message).await {
             Ok(()) => fs::rename(&partial_path, &file_path).await,
             Err(error) => Err(error),
@@ -199,12 +223,13 @@ impl StorageEngine for FileStorageEngine {
             let _ = fs::remove_file(&partial_path).await;
             return Err(error.into());
         }
+        sync_folder(&user_dir).await?;
 
         // Store metadata if enabled, going on without it when that fails, as
         // the message is stored and an error would have it sent again
         if self.store_metadata {
             let metadata = EmailMetadata::new(
-                message.message_id.clone(),
+                message.id.clone(),
                 message.from.clone(),
                 message.to.clone(),
                 message.subject().to_string(),
@@ -212,14 +237,14 @@ impl StorageEngine for FileStorageEngine {
             );
             if let Err(error) = metadata.store_sqlite(&self.db_path).await {
                 warn!(
-                    message_id = %message.message_id,
+                    id = %message.id,
                     error = %error,
                     "Failed to store metadata"
                 );
             }
         }
 
-        Ok(message.message_id.clone())
+        Ok(message.id.clone())
     }
 
     async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<Vec<u8>> {
@@ -335,8 +360,8 @@ impl StorageEngine for MemoryStorageEngine {
         let safe_user = Self::safe_user(&message.to);
         let mut messages = self.messages.write().unwrap();
         let user_messages = messages.entry(safe_user).or_default();
-        user_messages.insert(message.message_id.clone(), message.clone());
-        Ok(message.message_id.clone())
+        user_messages.insert(message.id.clone(), message.clone());
+        Ok(message.id.clone())
     }
 
     async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<Vec<u8>> {
@@ -346,7 +371,7 @@ impl StorageEngine for MemoryStorageEngine {
         let message = user_messages
             .get(message_id)
             .ok_or(StorageError::NotFound)?;
-        Ok(message.raw().to_vec())
+        Ok(message.raw())
     }
 
     async fn list(&self, user: &str) -> StorageResult<Vec<String>> {
@@ -412,6 +437,48 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec![format!("{message_id}.eml")]);
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_store_without_headers() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = FileStorageEngine::without_metadata(temp_dir.path().to_path_buf());
+        for raw in ["Body\r\n", "\r\nBody\r\n"] {
+            let message = EmailMessage::from_raw("sender@example.com", "user@example.com", raw);
+            let id = engine.store(&message).await.unwrap();
+            let content = engine.retrieve("user@example.com", &id).await.unwrap();
+            let content = String::from_utf8(content).unwrap();
+            let (headers, body) = content.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("From: sender@example.com\r\nTo: "));
+            assert_eq!(body, "Body\r\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_store_at_once() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = FileStorageEngine::without_metadata(temp_dir.path().to_path_buf());
+        let raw = format!("Subject: Hi\r\n\r\n{}", "Body\r\n".repeat(10_000));
+        let message = EmailMessage::with_id(
+            "one".to_string(),
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            String::new(),
+            raw.clone(),
+        );
+
+        // The same message stored several times at once is never cut
+        let stored = tokio::join!(
+            engine.store(&message),
+            engine.store(&message),
+            engine.store(&message),
+            engine.store(&message),
+        );
+        assert!(stored.0.is_ok() && stored.1.is_ok() && stored.2.is_ok() && stored.3.is_ok());
+        let content = engine.retrieve("user@example.com", "one").await.unwrap();
+        assert!(content == raw.as_bytes());
+        let user_dir = temp_dir.path().join("user_example_com");
+        assert_eq!(std::fs::read_dir(user_dir).unwrap().count(), 1);
     }
 
     #[tokio::test]
