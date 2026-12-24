@@ -359,17 +359,25 @@ async fn read_reply<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Reply, Fa
     }
 }
 
+/// Writes to the other server, waiting for everything to leave, as an
+/// encrypted connection may keep the end to itself otherwise.
+async fn write<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+    data: &[u8],
+) -> Result<(), Failure> {
+    let failed =
+        |failure: std::io::Error| Failure::Transient(format!("The connection failed: {failure}"));
+    stream.get_mut().write_all(data).await.map_err(failed)?;
+    stream.get_mut().flush().await.map_err(failed)
+}
+
 /// Sends a command and reads its answer, which must be one of `expected`.
 async fn command<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     line: &str,
     expected: &[u16],
 ) -> Result<Reply, Failure> {
-    stream
-        .get_mut()
-        .write_all(format!("{line}\r\n").as_bytes())
-        .await
-        .map_err(|failure| Failure::Transient(format!("The connection failed: {failure}")))?;
+    write(stream, format!("{line}\r\n").as_bytes()).await?;
     let reply = read_reply(stream).await?;
     if expected.contains(&reply.code) {
         Ok(reply)
@@ -380,14 +388,14 @@ async fn command<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// Writes the content of an email as SMTP sends it: every line ending in
 /// CRLF, the lines that start with a dot with another one (RFC 5321).
-pub fn dot_stuff(raw: &str) -> Vec<u8> {
+pub fn dot_stuff(raw: &[u8]) -> Vec<u8> {
     let mut data = Vec::with_capacity(raw.len() + 64);
-    for line in raw.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.starts_with('.') {
+    for line in raw.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.starts_with(b".") {
             data.push(b'.');
         }
-        data.extend_from_slice(line.as_bytes());
+        data.extend_from_slice(line);
         data.extend_from_slice(b"\r\n");
     }
     data.extend_from_slice(b".\r\n");
@@ -400,16 +408,12 @@ async fn transaction<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     from: &str,
     recipient: &str,
-    raw: &str,
+    raw: &[u8],
 ) -> Result<(), Failure> {
     command(stream, &format!("MAIL FROM:<{from}>"), &[250]).await?;
     command(stream, &format!("RCPT TO:<{recipient}>"), &[250, 251]).await?;
     command(stream, "DATA", &[354]).await?;
-    stream
-        .get_mut()
-        .write_all(&dot_stuff(raw))
-        .await
-        .map_err(|failure| Failure::Transient(format!("The connection failed: {failure}")))?;
+    write(stream, &dot_stuff(raw)).await?;
     let reply = read_reply(stream).await?;
     if reply.code != 250 {
         return Err(reply.failure());
@@ -426,7 +430,7 @@ pub async fn deliver_to(
     hostname: &str,
     from: &str,
     recipient: &str,
-    raw: &str,
+    raw: &[u8],
     tls: &TlsConnector,
 ) -> Result<bool, Failure> {
     let connection = timeout(WAIT, TcpStream::connect((host, port)))
@@ -467,7 +471,7 @@ async fn attempt(
     delivery: &Delivery,
     from: &str,
     recipient: &str,
-    raw: &str,
+    raw: &[u8],
 ) -> Result<(String, bool), (String, Failure)> {
     let servers = delivery
         .servers(&domain_of(recipient))
@@ -1000,12 +1004,12 @@ pub mod tests {
 
     #[test]
     fn test_dot_stuff() {
-        assert_eq!(dot_stuff("a\nb"), b"a\r\nb\r\n.\r\n");
+        assert_eq!(dot_stuff(b"a\nb"), b"a\r\nb\r\n.\r\n");
         assert_eq!(
-            dot_stuff("a\r\n.b\r\n..\r\n"),
+            dot_stuff(b"a\r\n.b\r\n..\r\n"),
             b"a\r\n..b\r\n...\r\n\r\n.\r\n"
         );
-        assert_eq!(dot_stuff("."), b"..\r\n.\r\n");
+        assert_eq!(dot_stuff(b"."), b"..\r\n.\r\n");
     }
 
     #[tokio::test]
@@ -1026,12 +1030,50 @@ pub mod tests {
         let mut client = BufReader::new(client);
         let result = timeout(
             Duration::from_secs(2),
-            transaction(&mut client, "nora@example.com", "a@b.c", "Hi"),
+            transaction(&mut client, "nora@example.com", "a@b.c", b"Hi"),
         )
         .await
         .expect("Waited for the answer to QUIT");
         assert_eq!(result, Ok(()));
         assert_eq!(answers.await.unwrap(), "QUIT");
+    }
+
+    #[tokio::test]
+    async fn test_transaction_encrypted_and_large() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../certs");
+        let config = load_tls_server_config(
+            &format!("{root}/server.cert.pem"),
+            &format!("{root}/server.key.pem"),
+        )
+        .unwrap();
+        let (client, server) = tokio::io::duplex(1024);
+        let answers = tokio::spawn(async move {
+            let acceptor = TlsAcceptor::from(Arc::new(config));
+            let mut server = BufReader::new(acceptor.accept(server).await.unwrap());
+            for answer in ["250 OK\r\n", "250 OK\r\n", "354 Go on\r\n"] {
+                line(&mut server).await;
+                server.get_mut().write_all(answer.as_bytes()).await.unwrap();
+                server.get_mut().flush().await.unwrap();
+            }
+            while line(&mut server).await != "." {}
+            server.get_mut().write_all(b"250 Queued\r\n").await.unwrap();
+            server.get_mut().flush().await.unwrap();
+        });
+
+        // The end of the email leaves too, though the connection is slower
+        // than the encryption
+        let name = ServerName::try_from("localhost").unwrap();
+        let client = opportunistic_tls().unwrap().connect(name, client);
+        let mut client = BufReader::new(client.await.unwrap());
+        let raw = "Subject: Hi\r\n\r\nBody\r\n".repeat(1000);
+        let result = timeout(
+            Duration::from_secs(2),
+            transaction(&mut client, "nora@example.com", "a@b.c", raw.as_bytes()),
+        )
+        .await
+        .expect("Waited for the answer to an email that never left");
+        assert_eq!(result, Ok(()));
+        answers.await.unwrap();
     }
 
     #[tokio::test]
@@ -1044,7 +1086,7 @@ pub mod tests {
             "mx.example.com",
             "nora@example.com",
             "tomas@northpier.example",
-            "Subject: Hi\r\n\r\n.Dotted\r\nBody",
+            b"Subject: Hi\r\n\r\n.Dotted\r\nBody",
             &tls,
         )
         .await
@@ -1067,7 +1109,7 @@ pub mod tests {
             "mx.example.com",
             "nora@example.com",
             "tomas@northpier.example",
-            "Subject: Hi\r\n\r\nBody",
+            b"Subject: Hi\r\n\r\nBody",
             &tls,
         )
         .await
@@ -1094,7 +1136,7 @@ pub mod tests {
                 "mx.example.com",
                 "nora@example.com",
                 "nobody@northpier.example",
-                "Subject: Hi\r\n\r\nBody",
+                b"Subject: Hi\r\n\r\nBody",
                 &tls,
             )
             .await
@@ -1110,7 +1152,7 @@ pub mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
-        let failure = deliver_to("127.0.0.1", port, "mx", "a@b.c", "d@e.f", "x", &tls)
+        let failure = deliver_to("127.0.0.1", port, "mx", "a@b.c", "d@e.f", b"x", &tls)
             .await
             .unwrap_err();
         assert!(matches!(failure, Failure::Transient(_)));
@@ -1124,7 +1166,7 @@ pub mod tests {
             let mut buffer = [0; 64];
             let _ = stream.read(&mut buffer).await;
         });
-        let failure = deliver_to("127.0.0.1", port, "mx", "a@b.c", "d@e.f", "x", &tls)
+        let failure = deliver_to("127.0.0.1", port, "mx", "a@b.c", "d@e.f", b"x", &tls)
             .await
             .unwrap_err();
         assert_eq!(failure, Failure::Permanent("Go away (554)".to_string()));

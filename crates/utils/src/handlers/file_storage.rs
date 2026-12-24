@@ -36,6 +36,14 @@ impl FileStorageHandler {
         }
     }
 
+    /// Sets whether to wait for the disk before a message is told to be stored.
+    pub fn with_sync(self, sync: bool) -> Self {
+        let engine = self.engine.as_ref().clone().with_sync(sync);
+        Self {
+            engine: Arc::new(engine),
+        }
+    }
+
     /// Returns a reference to the underlying storage engine.
     pub fn engine(&self) -> &Arc<FileStorageEngine> {
         &self.engine
@@ -46,20 +54,20 @@ impl MessageHandler for FileStorageHandler {
     fn handle<'a>(&'a self, message: &'a EmailMessage) -> HandlerFuture<'a> {
         Box::pin(async move {
             debug!(
-                message_id = %message.message_id,
+                id = %message.id,
                 to = %message.to,
                 "Storing email to filesystem"
             );
             self.engine.store(message).await.map_err(|e| {
                 error!(
-                    message_id = %message.message_id,
+                    id = %message.id,
                     error = %e,
                     "Failed to store email to filesystem"
                 );
                 HandlerError::Storage(e.to_string())
             })?;
             info!(
-                message_id = %message.message_id,
+                id = %message.id,
                 from = %message.from,
                 to = %message.to,
                 "Stored email to filesystem"
@@ -137,9 +145,10 @@ mod tests {
 
         let content = handler
             .engine
-            .retrieve("rcpt@example.com", &message.message_id)
+            .retrieve("rcpt@example.com", &message.id)
             .await
             .unwrap();
+        let content = String::from_utf8(content).unwrap();
         assert!(content.contains("Subject: Test"));
         assert!(content.contains("Body content"));
     }

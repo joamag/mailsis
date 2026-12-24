@@ -482,7 +482,7 @@ async fn release(state: &SharedState, held: &HeldEmail) -> Result<(), ApiError> 
             let mut message = EmailMessage::with_id(
                 digest(&format!("{id}:{recipient}")),
                 account.to_string(),
-                recipient.to_string(),
+                state.sending.router.resolve_recipient(recipient),
                 String::new(),
                 raw.clone(),
             );
@@ -563,9 +563,10 @@ mod tests {
         common::{cache::NoCache, parse::TxtRecordParser, verify::DomainKey},
         AuthenticatedMessage, DkimResult, MessageAuthenticator, Parameters, ResolverCache, Txt,
     };
-    use mailsis_utils::Folder;
+    use mailsis_utils::{build_router, Folder};
     use serde_json::{json, Value};
     use sqlx::Row;
+    use tempfile::TempDir;
 
     use super::*;
     use crate::{
@@ -919,13 +920,13 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].id, id);
         assert!(sent[0].seen);
-        assert!(app
+        let raw = app
             .state
             .mailbox
             .raw("nora@example.com", &id)
             .await
-            .unwrap()
-            .contains("Subject: Plan"));
+            .unwrap();
+        assert!(String::from_utf8(raw).unwrap().contains("Subject: Plan"));
 
         // The user of Mailsis got it through the routing, as from the web
         app.state.mailbox.sync("ravi@example.com").await.unwrap();
@@ -942,6 +943,7 @@ mod tests {
             .raw("ravi@example.com", &inbox[0].id)
             .await
             .unwrap();
+        let raw = String::from_utf8(raw).unwrap();
         assert!(raw.starts_with("Received: from web by localhost (Mailsis web) with HTTP; "));
         assert!(raw.contains("X-Mailsis-Route: default; handler = file_storage"));
 
@@ -998,7 +1000,7 @@ mod tests {
             .raw("nora@example.com", &id)
             .await
             .unwrap()
-            .starts_with("DKIM-Signature: "));
+            .starts_with(b"DKIM-Signature: "));
         let deliveries = deliveries_of(&app.state, "nora@example.com", std::slice::from_ref(&id))
             .await
             .unwrap()
@@ -1006,6 +1008,59 @@ mod tests {
             .unwrap();
         assert_eq!(deliveries[0].state, DeliveryState::Failed);
         assert_eq!(deliveries[0].reason, "Rejected: No such user");
+    }
+
+    #[tokio::test]
+    async fn test_release_due_users_only() {
+        let temp_dir = TempDir::new().unwrap();
+        let config = toml::from_str(
+            r#"
+            users_only = true
+            aliases = { "abuse@example.com" = "ravi@example.com" }
+
+            [handlers.local]
+            type = "file_storage"
+            metadata = false
+            "#,
+        )
+        .unwrap();
+        let router = build_router(&config, temp_dir.path()).await.unwrap();
+        let app = TestApp::with(|state| {
+            state.sending.router = router.with_users(state.auth.users());
+        })
+        .await;
+        let id = held(
+            &app,
+            json!({ "to": ["Ravi@Example.com", "typo@example.com", "abuse@example.com"], "body": "Hi" }),
+        )
+        .await
+        .id;
+        release_due(&app.state).await.unwrap();
+
+        // An address of the domain without a user is told to the sender,
+        // rather than left in a mailbox that nobody reads
+        let deliveries = deliveries_of(&app.state, "nora@example.com", std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .remove(&id)
+            .unwrap();
+        let failed: Vec<(&str, &str)> = deliveries
+            .iter()
+            .filter(|delivery| delivery.state == DeliveryState::Failed)
+            .map(|delivery| (delivery.recipient.as_str(), delivery.reason.as_str()))
+            .collect();
+        assert_eq!(
+            failed,
+            vec![("typo@example.com", "Rejected: No such user here")]
+        );
+        let mut folders: Vec<_> = std::fs::read_dir(temp_dir.path().join("mailbox"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(folders.len(), 1);
+        let folder = folders.remove(0);
+        assert!(folder.ends_with("ravi_example_com"));
+        assert_eq!(std::fs::read_dir(folder).unwrap().count(), 2);
     }
 
     #[tokio::test]

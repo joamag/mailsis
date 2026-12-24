@@ -75,7 +75,7 @@ mod tests {
         message.rebuild();
 
         assert!(message
-            .raw()
+            .raw_text()
             .starts_with(&format!("Message-ID: <{original_id}@example.com>\r\n")));
         assert_eq!(message.message_id, original_id);
     }
@@ -93,7 +93,7 @@ mod tests {
 
         assert_eq!(message.message_id, "abc123@mail.example.com");
         // Body unchanged (no prepend_header called, no rebuild needed)
-        assert!(message.raw().starts_with("Message-ID:"));
+        assert!(message.raw_text().starts_with("Message-ID:"));
     }
 
     #[tokio::test]
@@ -121,9 +121,9 @@ mod tests {
         message.rebuild();
 
         assert!(message
-            .raw()
+            .raw_text()
             .starts_with(&format!("Message-ID: <{original_id}@localhost>\r\n")));
-        assert!(message.raw().ends_with("Just plain text"));
+        assert!(message.raw_text().ends_with("Just plain text"));
     }
 
     #[tokio::test]
@@ -139,7 +139,7 @@ mod tests {
 
         <MessageIdTransformer as MessageTransformer>::apply(&transformers, &mut message).await;
 
-        assert!(message.raw().contains("Message-ID:"));
+        assert!(message.raw_text().contains("Message-ID:"));
     }
 
     #[tokio::test]
@@ -154,5 +154,22 @@ mod tests {
         transformer.transform(&mut message).await;
 
         assert_eq!(message.message_id, "bare-id@example.com");
+    }
+
+    #[tokio::test]
+    async fn test_sync_message_id_keeps_storage_id() {
+        let transformer = MessageIdTransformer::new("example.com".to_string());
+        let mut message = EmailMessage::from_raw(
+            "sender@example.com",
+            "rcpt@example.com",
+            "Message-ID: <../bob_example_com/one>\r\n\r\nBody",
+        );
+        let id = message.id.clone();
+
+        transformer.transform(&mut message).await;
+
+        // The header, which the sender writes, never names the file
+        assert_eq!(message.message_id, "../bob_example_com/one");
+        assert_eq!(message.id, id);
     }
 }

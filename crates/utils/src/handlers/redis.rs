@@ -19,7 +19,7 @@ struct RedisEmailMessage<'a> {
     from: &'a str,
     to: &'a str,
     subject: &'a str,
-    raw: &'a str,
+    raw: String,
 }
 
 impl<'a> From<&'a EmailMessage> for RedisEmailMessage<'a> {
@@ -29,7 +29,7 @@ impl<'a> From<&'a EmailMessage> for RedisEmailMessage<'a> {
             from: &msg.from,
             to: &msg.to,
             subject: msg.subject(),
-            raw: msg.raw(),
+            raw: msg.raw_text(),
         }
     }
 }

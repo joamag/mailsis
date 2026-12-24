@@ -106,15 +106,15 @@ pub struct Route {
 }
 
 /// Parses a raw email.
-pub fn parse(raw: &str) -> Message<'_> {
+pub fn parse(raw: &(impl AsRef<[u8]> + ?Sized)) -> Message<'_> {
     MessageParser::default()
-        .parse(raw.as_bytes())
+        .parse(raw.as_ref())
         .unwrap_or_default()
 }
 
 impl MessageView {
     /// Builds the view of an email from its entry and its raw content.
-    pub fn new(entry: MessageEntry, raw: &str) -> Self {
+    pub fn new(entry: MessageEntry, raw: &(impl AsRef<[u8]> + ?Sized)) -> Self {
         let message = parse(raw);
         let mut text = message
             .body_text(0)

@@ -242,14 +242,12 @@ pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 mod tests {
     use axum::http::{Method, StatusCode};
     use chrono::Utc;
+    use mailsis_utils::{ADDRESS_FAILURES, CLIENT_FAILURES};
     use serde_json::json;
     use sqlx::Row;
 
     use super::*;
-    use crate::{
-        app::tests::TestApp,
-        services::auth::{digest, ADDRESS_FAILURES, CLIENT_FAILURES},
-    };
+    use crate::{app::tests::TestApp, services::auth::digest};
 
     #[tokio::test]
     async fn test_session_extractor() {

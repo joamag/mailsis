@@ -8,18 +8,16 @@ use std::{
     collections::HashMap,
     error::Error,
     fmt::Display,
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
-    sync::RwLock,
+    sync::{Arc, RwLock},
 };
 
 use chrono::Utc;
-use tokio::{
-    fs::{self, File},
-    io::AsyncWriteExt,
-};
+use tokio::{fs, task::spawn_blocking};
+use uuid::Uuid;
 
-use crate::{EmailMessage, EmailMetadata};
+use crate::{EmailMessage, EmailMetadata, MetadataWriter};
 
 /// Result type for storage operations.
 pub type StorageResult<T> = Result<T, StorageError>;
@@ -89,7 +87,7 @@ pub trait StorageEngine: Send + Sync {
         &self,
         user: &str,
         message_id: &str,
-    ) -> impl std::future::Future<Output = StorageResult<String>> + Send;
+    ) -> impl std::future::Future<Output = StorageResult<Vec<u8>>> + Send;
 
     /// Lists all message IDs for a user.
     fn list(
@@ -121,21 +119,20 @@ pub struct FileStorageEngine {
     /// Base path for storing email messages.
     base_path: PathBuf,
 
-    /// Path to the metadata database.
-    db_path: PathBuf,
+    /// Writer of the metadata, when it is stored.
+    metadata: Option<MetadataWriter>,
 
-    /// Whether to store metadata in the database.
-    store_metadata: bool,
+    /// Whether to wait for the disk before a message is told to be stored.
+    sync: bool,
 }
 
 impl FileStorageEngine {
     /// Creates a new FileStorageEngine with the given base path.
     pub fn new(base_path: PathBuf) -> Self {
-        let db_path = base_path.join("metadata.db");
+        let metadata = MetadataWriter::new(base_path.join("metadata.db"));
         Self {
-            base_path,
-            db_path,
-            store_metadata: true,
+            metadata: Some(metadata),
+            ..Self::without_metadata(base_path)
         }
     }
 
@@ -143,9 +140,19 @@ impl FileStorageEngine {
     pub fn without_metadata(base_path: PathBuf) -> Self {
         Self {
             base_path,
-            db_path: PathBuf::new(),
-            store_metadata: false,
+            metadata: None,
+            sync: true,
         }
+    }
+
+    /// Sets whether to wait for the disk before a message is told to be stored.
+    ///
+    /// Without that a message stored in the last seconds is lost when the
+    /// machine stops at once, as in a power cut, though not when the
+    /// server does.
+    pub fn with_sync(mut self, sync: bool) -> Self {
+        self.sync = sync;
+        self
     }
 
     /// Returns the path to a user's mailbox directory.
@@ -159,62 +166,272 @@ impl FileStorageEngine {
     }
 }
 
-/// Writes a message to a new file at `path`.
-async fn write_message(path: &Path, message: &EmailMessage) -> io::Result<()> {
-    let mut file = File::create(path).await?;
+/// Bytes up to which the parts of a message are joined to be written at once.
+const JOINED: usize = 64 * 1024;
 
-    // Add minimal headers if not a valid MIME message
-    if !message.has_headers() {
-        file.write_all(format!("From: {}\r\n", message.from).as_bytes())
-            .await?;
-        file.write_all(format!("To: {}\r\n", message.to).as_bytes())
-            .await?;
-        file.write_all(format!("Date: {}\r\n\r\n", Utc::now().to_rfc2822()).as_bytes())
-            .await?;
+/// A message to be written to its file, apart from the engine and the message,
+/// so that all of it is done in a single blocking task.
+struct FileWrite {
+    /// Folder of the user, created when the message is the first.
+    user_dir: PathBuf,
+
+    /// File of the message.
+    path: PathBuf,
+
+    /// Headers written before the content.
+    headers: Vec<u8>,
+
+    /// Message as received, shared with its other recipients.
+    original: Arc<Vec<u8>>,
+
+    /// Where the content written starts in the message as received.
+    start: usize,
+
+    /// Whether to wait for the disk.
+    sync: bool,
+}
+
+impl FileWrite {
+    /// Writes the message to its file, which only gets its name once
+    /// complete, so that a watcher or a sync never reads half of it.
+    ///
+    /// The file is synced after that, as it takes the content and, on most
+    /// systems, the name to the disk with a single wait, which the messages
+    /// stored at the same time share. A crash before the end may leave a file
+    /// that is cut, of a message that nobody was told to be stored, which its
+    /// sender sends again.
+    ///
+    /// The same message that comes again keeps the file it has, with the
+    /// headers that tell how it came first.
+    fn run(self) -> io::Result<()> {
+        let system = match FileSystem::of(&self.user_dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.create_user_dir()?;
+                FileSystem::of(&self.user_dir)?
+            }
+            result => result?,
+        };
+
+        // Fall back to a hidden file where the system has no nameless ones, or
+        // can't be trusted with them, and for a file to be replaced
+        let nameless = match system {
+            FileSystem::Ext4 => Err(io::ErrorKind::Unsupported.into()),
+            _ => self.write_nameless(),
+        };
+        let file = match nameless {
+            Ok(file) => file,
+            Err(_) if self.is_stored() => std::fs::File::open(&self.path)?,
+            Err(_) => self.write_hidden()?,
+        };
+        if self.sync {
+            file.sync_all()?;
+            if system == FileSystem::Other {
+                sync_folder(&self.user_dir)?;
+            }
+        }
+        Ok(())
     }
-    file.write_all(message.raw().as_bytes()).await?;
-    file.flush().await
+
+    /// Tells whether the file is there with all of the message, as a crash
+    /// may have cut it, which can't be told of one without content.
+    fn is_stored(&self) -> bool {
+        let content = &self.original[self.start..];
+        !content.is_empty()
+            && std::fs::read(&self.path).is_ok_and(|stored| stored.ends_with(content))
+    }
+
+    /// Writes the message to a file without a name, and then gives it one,
+    /// which changes the folder once rather than three times.
+    #[cfg(target_os = "linux")]
+    fn write_nameless(&self) -> io::Result<std::fs::File> {
+        use std::os::fd::AsRawFd;
+
+        use rustix::fs::{linkat, open, AtFlags, Mode, OFlags, CWD};
+
+        let flags = OFlags::WRONLY | OFlags::TMPFILE | OFlags::CLOEXEC;
+        let mut file = std::fs::File::from(open(&self.user_dir, flags, Mode::from(0o666))?);
+        self.write(&mut file)?;
+        let nameless = format!("/proc/self/fd/{}", file.as_raw_fd());
+        linkat(CWD, nameless, CWD, &self.path, AtFlags::SYMLINK_FOLLOW)?;
+        Ok(file)
+    }
+
+    /// Tells that there are no files without a name, as only Linux has them.
+    #[cfg(not(target_os = "linux"))]
+    fn write_nameless(&self) -> io::Result<std::fs::File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Writes the message to a hidden file and moves it into place, with a
+    /// name of its own, as the same message may be coming in twice.
+    fn write_hidden(&self) -> io::Result<std::fs::File> {
+        let partial_path = self.user_dir.join(format!(".{}.partial", Uuid::new_v4()));
+        let mut file = std::fs::File::create(&partial_path)?;
+        let placed = self
+            .write(&mut file)
+            .and_then(|()| self.place(&partial_path));
+        match placed {
+            Ok(true) => Ok(file),
+            result => {
+                let _ = std::fs::remove_file(&partial_path);
+                result.and_then(|_| std::fs::File::open(&self.path))
+            }
+        }
+    }
+
+    /// Moves a hidden file into place, unless the same message was stored
+    /// meanwhile, and tells whether it did.
+    fn place(&self, partial_path: &Path) -> io::Result<bool> {
+        match rename_new(partial_path, &self.path) {
+            Ok(()) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && self.is_stored() => {
+                return Ok(false);
+            }
+            Err(_) => {}
+        }
+        std::fs::rename(partial_path, &self.path).map(|()| true)
+    }
+
+    /// Writes the headers and the content, at once when they are small.
+    fn write(&self, file: &mut std::fs::File) -> io::Result<()> {
+        let content = &self.original[self.start..];
+        if self.headers.len() + content.len() <= JOINED {
+            return file.write_all(&[&self.headers, content].concat());
+        }
+        file.write_all(&self.headers)?;
+        file.write_all(content)
+    }
+
+    /// Creates the folder of the user, whose name has to be on the disk before
+    /// any message in it is told to be stored.
+    fn create_user_dir(&self) -> io::Result<()> {
+        std::fs::create_dir_all(&self.user_dir)?;
+        let synced = match self.user_dir.parent() {
+            Some(parent) if self.sync => sync_folder(parent),
+            _ => Ok(()),
+        };
+
+        // Leave it to be created again, as the next message wouldn't sync it
+        if synced.is_err() {
+            let _ = std::fs::remove_dir(&self.user_dir);
+        }
+        synced
+    }
+}
+
+/// The file system of a folder, by how it keeps a new file through a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileSystem {
+    /// XFS and Btrfs, which take the name of a file to the disk when it is synced.
+    Direct,
+
+    /// ext4, and the ones before it, which do that too for a file that is
+    /// renamed. A nameless one is lost in a crash when fast commits are on, and
+    /// can even keep the whole system from being mounted again.
+    Ext4,
+
+    /// Any other, whose folder is synced as well, as it isn't known.
+    Other,
+}
+
+impl FileSystem {
+    /// Returns the file system of a folder, or an error when it isn't there.
+    #[cfg(target_os = "linux")]
+    fn of(folder: &Path) -> io::Result<Self> {
+        // Compare the lower half, as the number is signed on some platforms
+        let kind = rustix::fs::statfs(folder)?.f_type as u64 & u64::from(u32::MAX);
+        Ok(match kind {
+            0x5846_5342 | 0x9123_683E => Self::Direct,
+            0xEF53 => Self::Ext4,
+            _ => Self::Other,
+        })
+    }
+
+    /// Returns that the file system isn't known, or an error when the folder isn't
+    /// there.
+    #[cfg(not(target_os = "linux"))]
+    fn of(folder: &Path) -> io::Result<Self> {
+        std::fs::metadata(folder).map(|_| Self::Other)
+    }
+}
+
+/// Renames a file to a name that isn't taken.
+#[cfg(target_os = "linux")]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+
+    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+}
+
+/// Tells whether the name is taken before renaming a file to it.
+#[cfg(not(target_os = "linux"))]
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    if to.exists() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
+/// Waits for the names in a folder to reach the disk.
+#[cfg(unix)]
+fn sync_folder(path: &Path) -> io::Result<()> {
+    std::fs::File::open(path)?.sync_all()
+}
+
+/// Leaves the names to the system, as only Unix opens a folder.
+#[cfg(not(unix))]
+fn sync_folder(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 impl StorageEngine for FileStorageEngine {
     async fn store(&self, message: &EmailMessage) -> StorageResult<String> {
         let user_dir = self.user_path(&message.to);
-        fs::create_dir_all(&user_dir).await?;
+        let path = self.message_path(&message.to, &message.id);
 
-        // Write to a hidden file and move it into place once complete, so that
-        // a watcher or a sync never reads a message that is half written
-        let file_path = self.message_path(&message.to, &message.message_id);
-        let partial_path = user_dir.join(format!(".{}.partial", message.message_id));
-        let stored = match write_message(&partial_path, message).await {
-            Ok(()) => fs::rename(&partial_path, &file_path).await,
-            Err(error) => Err(error),
+        // Add minimal headers if not a valid MIME message, leaving out the
+        // blank line that may be in place of its own
+        let (headers, start) = if message.has_headers() {
+            (message.prefix().to_vec(), 0)
+        } else {
+            let headers = format!(
+                "From: {}\r\nTo: {}\r\nDate: {}\r\n\r\n",
+                message.from,
+                message.to,
+                Utc::now().to_rfc2822()
+            );
+            let start = message.original_raw().len() - message.body().len();
+            (headers.into_bytes(), start)
         };
-        if let Err(error) = stored {
-            let _ = fs::remove_file(&partial_path).await;
-            return Err(error.into());
-        }
+        let write = FileWrite {
+            user_dir,
+            path: path.clone(),
+            headers,
+            original: message.original(),
+            start,
+            sync: self.sync,
+        };
+        spawn_blocking(move || write.run())
+            .await
+            .map_err(io::Error::from)??;
 
-        // Store metadata if enabled
-        if self.store_metadata {
-            let metadata = EmailMetadata::new(
-                message.message_id.clone(),
+        // Leave the metadata to be written after, as the message is stored
+        if let Some(metadata) = &self.metadata {
+            metadata.write(EmailMetadata::new(
+                message.id.clone(),
                 message.from.clone(),
                 message.to.clone(),
                 message.subject().to_string(),
-                file_path,
-            );
-            metadata
-                .store_sqlite(&self.db_path)
-                .await
-                .map_err(|error| StorageError::EngineError(error.to_string()))?;
+                path,
+            ));
         }
 
-        Ok(message.message_id.clone())
+        Ok(message.id.clone())
     }
 
-    async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<String> {
+    async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<Vec<u8>> {
         let path = self.message_path(user, message_id);
-        let content = fs::read_to_string(path).await?;
+        let content = fs::read(path).await?;
         Ok(content)
     }
 
@@ -325,18 +542,18 @@ impl StorageEngine for MemoryStorageEngine {
         let safe_user = Self::safe_user(&message.to);
         let mut messages = self.messages.write().unwrap();
         let user_messages = messages.entry(safe_user).or_default();
-        user_messages.insert(message.message_id.clone(), message.clone());
-        Ok(message.message_id.clone())
+        user_messages.insert(message.id.clone(), message.clone());
+        Ok(message.id.clone())
     }
 
-    async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<String> {
+    async fn retrieve(&self, user: &str, message_id: &str) -> StorageResult<Vec<u8>> {
         let safe_user = Self::safe_user(user);
         let messages = self.messages.read().unwrap();
         let user_messages = messages.get(&safe_user).ok_or(StorageError::NotFound)?;
         let message = user_messages
             .get(message_id)
             .ok_or(StorageError::NotFound)?;
-        Ok(message.raw().to_string())
+        Ok(message.raw())
     }
 
     async fn list(&self, user: &str) -> StorageResult<Vec<String>> {
@@ -391,6 +608,7 @@ mod tests {
             .retrieve("recipient@example.com", &message_id)
             .await
             .unwrap();
+        let content = String::from_utf8(content).unwrap();
 
         assert!(content.contains("Hello, World!"));
         assert!(content.contains("From: sender@example.com"));
@@ -401,6 +619,180 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(names, vec![format!("{message_id}.eml")]);
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_store_without_headers() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = FileStorageEngine::without_metadata(temp_dir.path().to_path_buf());
+        for raw in ["Body\r\n", "\r\nBody\r\n"] {
+            let message = EmailMessage::from_raw("sender@example.com", "user@example.com", raw);
+            let id = engine.store(&message).await.unwrap();
+            let content = engine.retrieve("user@example.com", &id).await.unwrap();
+            let content = String::from_utf8(content).unwrap();
+            let (headers, body) = content.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with("From: sender@example.com\r\nTo: "));
+            assert_eq!(body, "Body\r\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_store_at_once() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = FileStorageEngine::without_metadata(temp_dir.path().to_path_buf());
+        let raw = format!("Subject: Hi\r\n\r\n{}", "Body\r\n".repeat(10_000));
+        let message = EmailMessage::with_id(
+            "one".to_string(),
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            String::new(),
+            raw.clone(),
+        );
+
+        // The same message stored several times at once is never cut
+        let stored = tokio::join!(
+            engine.store(&message),
+            engine.store(&message),
+            engine.store(&message),
+            engine.store(&message),
+        );
+        assert!(stored.0.is_ok() && stored.1.is_ok() && stored.2.is_ok() && stored.3.is_ok());
+        let content = engine.retrieve("user@example.com", "one").await.unwrap();
+        assert!(content == raw.as_bytes());
+        let user_dir = temp_dir.path().join("user_example_com");
+        assert_eq!(std::fs::read_dir(user_dir).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_store_again() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = FileStorageEngine::without_metadata(temp_dir.path().to_path_buf());
+        let raw = "Subject: Hi\r\n\r\nBody\r\n";
+        let mut message = EmailMessage::with_id(
+            "one".to_string(),
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            String::new(),
+            raw,
+        );
+        let path = temp_dir.path().join("user_example_com").join("one.eml");
+
+        // A message that comes again keeps the headers it first got
+        for value in ["first", "second"] {
+            message.prepend_header("X-Received", value);
+            message.rebuild();
+            engine.store(&message).await.unwrap();
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(content, format!("X-Received: first\r\n{raw}"));
+        }
+
+        // One without content can't be told from a cut one, so it is written again
+        let empty = EmailMessage::with_id(
+            "empty".to_string(),
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            String::new(),
+            "",
+        );
+        std::fs::write(path.with_file_name("empty.eml"), "").unwrap();
+        engine.store(&empty).await.unwrap();
+        let content = engine.retrieve("user@example.com", "empty").await.unwrap();
+        assert!(content.starts_with(b"From: sender@example.com\r\n"));
+
+        // So is one that was cut, as a crash leaves it
+        std::fs::write(&path, "X-Received: first\r\nSubject: Hi\r\n\r\nBo").unwrap();
+        engine.store(&message).await.unwrap();
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.starts_with("X-Received: second\r\n"));
+        assert!(content.ends_with(raw));
+    }
+
+    #[test]
+    fn test_file_write() {
+        let temp_dir = TempDir::new().unwrap();
+        let user_dir = temp_dir.path().join("user_example_com");
+        let write = |name: &str, size: usize| FileWrite {
+            user_dir: user_dir.clone(),
+            path: user_dir.join(name),
+            headers: b"X-One: 1\r\n".to_vec(),
+            original: Arc::new([b"--".to_vec(), vec![b'x'; size]].concat()),
+            start: 2,
+            sync: true,
+        };
+
+        // The folder is made for the first message, whatever way it is written,
+        // and messages are the same written at once and in parts
+        for (name, size) in [("small.eml", 10), ("large.eml", JOINED)] {
+            write(name, size).run().unwrap();
+            let content = std::fs::read(user_dir.join(name)).unwrap();
+            assert_eq!(content.len(), 10 + size);
+            assert!(content.starts_with(b"X-One: 1\r\nxxx"));
+        }
+
+        // Both ways of writing leave the same file and nothing else
+        write("hidden.eml", 10).write_hidden().unwrap();
+        let hidden = std::fs::read(user_dir.join("hidden.eml")).unwrap();
+        assert_eq!(hidden, std::fs::read(user_dir.join("small.eml")).unwrap());
+
+        // The same message written at the same time keeps the headers of the
+        // first, and another one takes its place
+        let mut again = write("hidden.eml", 10);
+        again.headers = b"X-One: 2\r\n".to_vec();
+        again.write_hidden().unwrap();
+        assert_eq!(std::fs::read(user_dir.join("hidden.eml")).unwrap(), hidden);
+        write("hidden.eml", 20).write_hidden().unwrap();
+        assert_eq!(
+            std::fs::read(user_dir.join("hidden.eml")).unwrap().len(),
+            30
+        );
+        #[cfg(target_os = "linux")]
+        write("nameless.eml", 10).write_nameless().unwrap();
+        #[cfg(target_os = "linux")]
+        std::fs::remove_file(user_dir.join("nameless.eml")).unwrap();
+        assert_eq!(std::fs::read_dir(&user_dir).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn test_file_system() {
+        let temp_dir = TempDir::new().unwrap();
+        assert!(FileSystem::of(temp_dir.path()).is_ok());
+        let error = FileSystem::of(&temp_dir.path().join("missing")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            FileSystem::of(Path::new("/proc")).unwrap(),
+            FileSystem::Other
+        );
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_with_sync() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine =
+            FileStorageEngine::without_metadata(temp_dir.path().to_path_buf()).with_sync(false);
+        assert!(!engine.sync);
+        let message = EmailMessage::from_raw("a@example.com", "user@example.com", "Hi");
+        let id = engine.store(&message).await.unwrap();
+        assert!(engine.retrieve("user@example.com", &id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_file_storage_store_without_metadata_database() {
+        let temp_dir = TempDir::new().unwrap();
+        let engine = FileStorageEngine::new(temp_dir.path().to_path_buf());
+        let message = EmailMessage::new(
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            "Message".to_string(),
+        );
+        std::fs::create_dir(temp_dir.path().join("metadata.db")).unwrap();
+
+        // The message is stored, and an error would have it sent once more
+        let message_id = engine.store(&message).await.unwrap();
+        assert!(engine
+            .retrieve("user@example.com", &message_id)
+            .await
+            .is_ok());
     }
 
     #[tokio::test]
@@ -563,7 +955,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(content, "Hello, World!");
+        assert_eq!(content, b"Hello, World!");
         assert_eq!(engine.message_count("recipient@example.com"), 1);
     }
 
@@ -750,6 +1142,7 @@ mod tests {
             .retrieve("recipient@example.com", "custom-id-123")
             .await
             .unwrap();
+        let content = String::from_utf8(content).unwrap();
         assert!(content.contains("Test body content"));
         assert!(content.contains("Subject: Test Subject"));
     }
@@ -771,7 +1164,7 @@ mod tests {
             .retrieve("user+tag@example.com", &message_id)
             .await
             .unwrap();
-        assert_eq!(content, "Test message");
+        assert_eq!(content, b"Test message");
 
         // The internal safe_user normalization should handle special chars
         assert_eq!(engine.message_count("user+tag@example.com"), 1);

@@ -1,16 +1,33 @@
 //! SQLite-backed email metadata index.
 //!
 //! After an email is stored on disk, its envelope data (sender, recipient,
-//! subject, file path) is recorded in a local SQLite database so that the
-//! IMAP server can list and search messages without scanning the filesystem.
+//! subject, file path) is recorded in a local SQLite database, for other
+//! programs to list and search messages without scanning the filesystem. The
+//! records are written in the background by a [`MetadataWriter`], as writing one
+//! takes longer than storing its email.
 
 use std::{
     error::Error,
     path::{Path, PathBuf},
+    sync::mpsc::{sync_channel, Receiver, SyncSender},
+    thread,
 };
 
 use rusqlite::{params, Connection};
 use tokio::task::spawn_blocking;
+use tracing::warn;
+
+/// Most records waiting to be written, over which they are left out.
+const WAITING: usize = 10_000;
+
+/// Most records written at once.
+const BATCH: usize = 1_000;
+
+/// Creates the table of the records, when it isn't there.
+const CREATE: &str = "CREATE TABLE IF NOT EXISTS metadata (message_id TEXT PRIMARY KEY, _from TEXT, rcpt TEXT, subject TEXT, path TEXT)";
+
+/// Inserts a record, in place of the one of the same message.
+const REPLACE: &str = "INSERT OR REPLACE INTO metadata (message_id, _from, rcpt, subject, path) VALUES (?1, ?2, ?3, ?4, ?5)";
 
 #[derive(Clone, Debug)]
 pub struct EmailMetadata {
@@ -49,10 +66,7 @@ impl EmailMetadata {
         // this is done to avoid blocking the main thread
         spawn_blocking(move || -> Result<(), Box<dyn Error + Send + Sync>> {
             let conn = Connection::open(path)?;
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS metadata (message_id TEXT PRIMARY KEY, _from TEXT, rcpt TEXT, subject TEXT, path TEXT)",
-                [],
-            )?;
+            conn.execute(CREATE, [])?;
             conn.execute(
                 "INSERT INTO metadata (message_id, _from, rcpt, subject, path) VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![metadata.message_id, metadata.from, metadata.rcpt, metadata.subject, metadata.path.to_string_lossy()],
@@ -91,6 +105,83 @@ impl EmailMetadata {
         )
         .await?
     }
+}
+
+/// Writes the metadata of the messages in the background, together when
+/// many come in, so that storing a message never waits for it.
+///
+/// The records are lost when the server stops before writing them, which the
+/// files of the messages make up for.
+#[derive(Debug, Clone)]
+pub struct MetadataWriter {
+    records: SyncSender<EmailMetadata>,
+}
+
+impl MetadataWriter {
+    /// Starts a writer to the database at `path`, in a thread of its own that
+    /// ends with the last copy of the writer.
+    pub fn new(path: PathBuf) -> Self {
+        let (records, waiting) = sync_channel(WAITING);
+        thread::spawn(move || write_records(&path, &waiting));
+        Self { records }
+    }
+
+    /// Leaves a record to be written, or warns that it is left out when too
+    /// many are waiting.
+    pub fn write(&self, metadata: EmailMetadata) {
+        if let Err(error) = self.records.try_send(metadata) {
+            warn!(error = %error, "Failed to store metadata");
+        }
+    }
+}
+
+/// Writes the records to the database until no more can come, all the ones
+/// that are waiting at a time.
+fn write_records(path: &Path, waiting: &Receiver<EmailMetadata>) {
+    let mut connection = None;
+    while let Ok(record) = waiting.recv() {
+        let mut records = vec![record];
+        records.extend(waiting.try_iter().take(BATCH - 1));
+        let written = match connection.take() {
+            Some(open) => Ok(open),
+            None => open_database(path),
+        }
+        .and_then(|mut open| insert_records(&mut open, &records).map(|()| open));
+        match written {
+            Ok(open) => connection = Some(open),
+            Err(error) => {
+                warn!(count = records.len(), error = %error, "Failed to store metadata");
+            }
+        }
+    }
+}
+
+/// Opens the database to be written without waiting for the disk each time.
+fn open_database(path: &Path) -> rusqlite::Result<Connection> {
+    let connection = Connection::open(path)?;
+    connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.execute(CREATE, [])?;
+    Ok(connection)
+}
+
+/// Inserts the records together, in place of the ones of the same messages, as
+/// a message that is sent again is stored in place of the first.
+fn insert_records(connection: &mut Connection, records: &[EmailMetadata]) -> rusqlite::Result<()> {
+    let transaction = connection.transaction()?;
+    {
+        let mut statement = transaction.prepare_cached(REPLACE)?;
+        for record in records {
+            statement.execute(params![
+                record.message_id,
+                record.from,
+                record.rcpt,
+                record.subject,
+                record.path.to_string_lossy()
+            ])?;
+        }
+    }
+    transaction.commit()
 }
 
 #[cfg(test)]
@@ -358,5 +449,76 @@ mod tests {
             result.is_err(),
             "Should fail when trying to retrieve non-existent metadata"
         );
+    }
+    #[tokio::test]
+    async fn test_write_records() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let path = temp_dir.path().join("metadata.db");
+        let (records, waiting) = sync_channel(WAITING);
+        let record = |id: &str, subject: &str| {
+            EmailMetadata::new(
+                id.to_string(),
+                "sender@example.com".to_string(),
+                "user@example.com".to_string(),
+                subject.to_string(),
+                PathBuf::from("/path/to/email.eml"),
+            )
+        };
+        for index in 0..BATCH + 10 {
+            records.send(record(&index.to_string(), "First")).unwrap();
+        }
+
+        // The record of a message that came again takes the place of the first
+        records.send(record("1", "Again")).unwrap();
+        drop(records);
+        write_records(&path, &waiting);
+
+        let last = (BATCH + 9).to_string();
+        for (id, subject) in [("0", "First"), ("1", "Again"), (last.as_str(), "First")] {
+            let stored = EmailMetadata::retrieve_sqlite(&path, id.to_string())
+                .await
+                .unwrap();
+            assert_eq!(stored.subject, subject);
+        }
+
+        // A record can still be stored the other way, by who opens the file
+        assert!(record("other", "Other").store_sqlite(&path).await.is_ok());
+    }
+
+    #[test]
+    fn test_write_records_failure() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let (records, waiting) = sync_channel(1);
+        records
+            .send(EmailMetadata::new(
+                "one".to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+                PathBuf::new(),
+            ))
+            .unwrap();
+        drop(records);
+
+        // A database that can't be opened loses the records and nothing else
+        write_records(temp_dir.path(), &waiting);
+        assert!(waiting.recv().is_err());
+    }
+
+    #[test]
+    fn test_metadata_writer_full() {
+        let (records, _waiting) = sync_channel(1);
+        let writer = MetadataWriter { records };
+        let record = EmailMetadata::new(
+            "one".to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+            PathBuf::new(),
+        );
+
+        // More than what can wait is left out, without holding the message
+        writer.write(record.clone());
+        writer.write(record);
     }
 }

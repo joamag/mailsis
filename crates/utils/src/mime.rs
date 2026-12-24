@@ -7,6 +7,9 @@
 
 use std::{collections::HashMap, error::Error};
 
+/// Most headers read from a message, whose rest is taken for its body.
+const HEADERS: usize = 1000;
+
 /// Checks whether a raw email contains a `MIME-Version:` header,
 /// indicating it is a valid MIME message per RFC 2045.
 ///
@@ -98,40 +101,43 @@ pub fn parse_mime_headers(raw: &str) -> Result<HashMap<String, String>, Box<dyn 
 ///
 /// ```rust
 /// let (headers, content) = mailsis_utils::parse_raw_headers(
-///     "From: alice@example.com\r\nTo: bob@example.com\r\n\r\nHello!"
+///     b"From: alice@example.com\r\nTo: bob@example.com\r\n\r\nHello!"
 /// );
 /// assert_eq!(headers.len(), 2);
 /// assert_eq!(headers[0], ("From".to_string(), "alice@example.com".to_string()));
-/// assert_eq!(content, "Hello!");
+/// assert_eq!(content, b"Hello!");
 /// ```
-pub fn parse_raw_headers(raw: &str) -> (Vec<(String, String)>, &str) {
-    let mut headers = Vec::new();
+pub fn parse_raw_headers(raw: &[u8]) -> (Vec<(String, String)>, &[u8]) {
+    let mut headers: Vec<(String, String)> = Vec::new();
     let mut pos = 0;
 
-    for line in raw.lines() {
-        let line_len = line.len();
-        let end = pos + line_len;
-        let consumed = if raw[end..].starts_with("\r\n") {
-            end + 2
-        } else if raw[end..].starts_with('\n') {
-            end + 1
-        } else {
-            end
-        };
-
-        if line.trim().is_empty() {
-            pos = consumed;
+    for line in raw.split_inclusive(|byte| *byte == b'\n') {
+        let text = String::from_utf8_lossy(line);
+        if text.trim().is_empty() {
+            pos += line.len();
             break;
         }
 
-        if let Some((key, value)) = line.split_once(':') {
+        // Join a folded line to the value it continues (RFC 5322)
+        let folded = line.starts_with(b" ") || line.starts_with(b"\t");
+        let full = headers.len() >= HEADERS;
+        if folded {
+            let Some((_, value)) = headers.last_mut() else {
+                // Line continues no header, treat as start of content
+                break;
+            };
+            if !value.is_empty() {
+                value.push(' ');
+            }
+            value.push_str(text.trim());
+        } else if let (Some((key, value)), false) = (text.split_once(':'), full) {
             headers.push((key.trim().to_string(), value.trim().to_string()));
         } else {
             // Line is not a header (no colon) and not blank, treat as start of content
             break;
         }
 
-        pos = consumed;
+        pos += line.len();
     }
 
     (headers, &raw[pos..])
@@ -215,7 +221,7 @@ mod tests {
     #[test]
     fn test_parse_raw_headers_basic() {
         let (headers, content) =
-            parse_raw_headers("From: alice@example.com\r\nTo: bob@example.com\r\n\r\nHello!");
+            parse_raw_headers(b"From: alice@example.com\r\nTo: bob@example.com\r\n\r\nHello!");
         assert_eq!(headers.len(), 2);
         assert_eq!(
             headers[0],
@@ -225,12 +231,12 @@ mod tests {
             headers[1],
             ("To".to_string(), "bob@example.com".to_string())
         );
-        assert_eq!(content, "Hello!");
+        assert_eq!(content, b"Hello!");
     }
 
     #[test]
     fn test_parse_raw_headers_preserves_order() {
-        let (headers, _) = parse_raw_headers("Z-Last: z\r\nA-First: a\r\nM-Middle: m\r\n\r\nBody");
+        let (headers, _) = parse_raw_headers(b"Z-Last: z\r\nA-First: a\r\nM-Middle: m\r\n\r\nBody");
         assert_eq!(headers[0].0, "Z-Last");
         assert_eq!(headers[1].0, "A-First");
         assert_eq!(headers[2].0, "M-Middle");
@@ -238,43 +244,83 @@ mod tests {
 
     #[test]
     fn test_parse_raw_headers_duplicate_headers() {
-        let (headers, _) = parse_raw_headers("Received: first\r\nReceived: second\r\n\r\nBody");
+        let (headers, _) = parse_raw_headers(b"Received: first\r\nReceived: second\r\n\r\nBody");
         assert_eq!(headers.len(), 2);
         assert_eq!(headers[0].1, "first");
         assert_eq!(headers[1].1, "second");
     }
 
     #[test]
-    fn test_parse_raw_headers_empty_input() {
-        let (headers, content) = parse_raw_headers("");
+    fn test_parse_raw_headers_folded() {
+        let (headers, content) = parse_raw_headers(
+            b"Received: by mx.example.com with SMTP id abc;\r\n        Tue, 22 Dec 2026 12:00:00 +0000\r\n\
+            Content-Type: multipart/mixed;\r\n\tboundary=\"b1\"\r\nSubject: Hi\r\n\r\nBody",
+        );
+        let names: Vec<&str> = headers.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["Received", "Content-Type", "Subject"]);
+        assert_eq!(
+            headers[0].1,
+            "by mx.example.com with SMTP id abc; Tue, 22 Dec 2026 12:00:00 +0000"
+        );
+        assert_eq!(headers[1].1, "multipart/mixed; boundary=\"b1\"");
+        assert_eq!(content, b"Body");
+
+        // A line that continues nothing is no header
+        let (headers, content) = parse_raw_headers(b" folded: x\r\nSubject: Hi\r\n\r\nBody");
         assert!(headers.is_empty());
-        assert_eq!(content, "");
+        assert_eq!(content, b" folded: x\r\nSubject: Hi\r\n\r\nBody");
+
+        // A value may start on the next line, as a long identifier does
+        let (headers, _) = parse_raw_headers(b"Message-ID:\r\n <a@example.com>\r\n\r\nBody");
+        assert_eq!(headers[0].1, "<a@example.com>");
+    }
+
+    #[test]
+    fn test_parse_raw_headers_bounded() {
+        let raw = "a: b\r\n".repeat(HEADERS + 5);
+        let (headers, content) = parse_raw_headers(raw.as_bytes());
+        assert_eq!(headers.len(), HEADERS);
+        assert_eq!(content.len(), 5 * 6);
+    }
+
+    #[test]
+    fn test_parse_raw_headers_not_utf8() {
+        let (headers, content) = parse_raw_headers(b"Subject: caf\xe9\r\n\r\n\xff");
+        assert_eq!(headers[0].1, "caf\u{fffd}");
+        assert_eq!(content, b"\xff");
+    }
+
+    #[test]
+    fn test_parse_raw_headers_empty_input() {
+        let (headers, content) = parse_raw_headers(b"");
+        assert!(headers.is_empty());
+        assert_eq!(content, b"");
     }
 
     #[test]
     fn test_parse_raw_headers_no_headers() {
-        let (headers, content) = parse_raw_headers("Plain text body");
+        let (headers, content) = parse_raw_headers(b"Plain text body");
         assert!(headers.is_empty());
-        assert_eq!(content, "Plain text body");
+        assert_eq!(content, b"Plain text body");
     }
 
     #[test]
     fn test_parse_raw_headers_empty_body() {
-        let (headers, content) = parse_raw_headers("Subject: Test\r\n\r\n");
+        let (headers, content) = parse_raw_headers(b"Subject: Test\r\n\r\n");
         assert_eq!(headers.len(), 1);
-        assert_eq!(content, "");
+        assert_eq!(content, b"");
     }
 
     #[test]
     fn test_parse_raw_headers_lf_line_endings() {
-        let (headers, content) = parse_raw_headers("From: a@b.com\nTo: c@d.com\n\nBody");
+        let (headers, content) = parse_raw_headers(b"From: a@b.com\nTo: c@d.com\n\nBody");
         assert_eq!(headers.len(), 2);
-        assert_eq!(content, "Body");
+        assert_eq!(content, b"Body");
     }
 
     #[test]
     fn test_parse_raw_headers_trims_values() {
-        let (headers, _) = parse_raw_headers("Subject:  spaced value  \r\n\r\nBody");
+        let (headers, _) = parse_raw_headers(b"Subject:  spaced value  \r\n\r\nBody");
         assert_eq!(headers[0].1, "spaced value");
     }
 }

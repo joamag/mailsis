@@ -256,7 +256,7 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
             )
             .await?;
             self.write_raw(writer, &message).await;
-            self.write_raw(writer, ")\r\n").await;
+            self.write_raw(writer, b")\r\n").await;
             self.write_response(writer, tag, "OK", "FETCH completed")
                 .await?;
         } else {
@@ -372,10 +372,12 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
             .map(|(idx, msg)| (msg, idx))
             .collect();
 
-        // Read the content only when it is asked for
-        let content = parts[4..]
-            .iter()
-            .any(|part| part.trim_start_matches('(').starts_with("BODY"));
+        // Read the content only when it is asked for, or needed for its size
+        // when there is no index to tell it
+        let content = parts[4..].iter().any(|part| {
+            let part = part.trim_matches(['(', ')']);
+            part.starts_with("BODY") || part == "RFC822.SIZE" && entries.is_none()
+        });
 
         for message in messages_range {
             let index = message_indices[&message];
@@ -388,7 +390,7 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
                     }
                 }
             } else {
-                String::new()
+                Vec::new()
             };
             let slices = parts[4..]
                 .iter()
@@ -396,31 +398,35 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
                     let trimmed = s.trim_matches(['(', ')']);
                     match trimmed {
                         "FLAGS" => Some(match &entries {
-                            Some(entries) => format!("FLAGS ({})", message_flags(&entries[index])),
-                            None => "FLAGS (\\Unseen)".to_string(),
+                            Some(entries) => {
+                                format!("FLAGS ({})", message_flags(&entries[index])).into_bytes()
+                            }
+                            None => b"FLAGS (\\Unseen)".to_vec(),
                         }),
-                        "RFC822.SIZE" => Some(format!("RFC822.SIZE {}", message.len())),
-                        "BODY.PEEK[HEADER.FIELDS" => Some(format!(
-                            "BODY[HEADER.FIELDS (To From Subject)] {{{}}}\r\n{}",
-                            contents.len(),
-                            contents
-                        )),
+                        "RFC822.SIZE" => {
+                            let size = match &entries {
+                                Some(entries) => entries[index].size as usize,
+                                None => contents.len(),
+                            };
+                            Some(format!("RFC822.SIZE {size}").into_bytes())
+                        }
+                        "BODY.PEEK[HEADER.FIELDS" => {
+                            Some(literal("BODY[HEADER.FIELDS (To From Subject)]", &contents))
+                        }
                         "BODY[]" => {
                             read.push(message.clone());
-                            Some(format!("BODY[] {{{}}}\r\n{}", contents.len(), contents))
+                            Some(literal("BODY[]", &contents))
                         }
                         _ => None,
                     }
                 })
-                .collect::<Vec<String>>()
-                .join(" ");
-            self.write_response(
-                writer,
-                "*",
-                &(index + 1).to_string(),
-                format!("FETCH (UID {} {})", index + 1, slices).as_str(),
-            )
-            .await?;
+                .collect::<Vec<Vec<u8>>>()
+                .join(&b' ');
+            let uid = index + 1;
+            self.write_raw(writer, format!("* {uid} FETCH (UID {uid} ").as_bytes())
+                .await;
+            self.write_raw(writer, &slices).await;
+            self.write_raw(writer, b")\r\n").await;
         }
 
         // Mark an email as read once its body is fetched, as every other
@@ -508,7 +514,7 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
         Ok(entries)
     }
 
-    async fn fetch_message(&self, message_id: &str) -> Result<String, Box<dyn Error>> {
+    async fn fetch_message(&self, message_id: &str) -> Result<Vec<u8>, Box<dyn Error>> {
         let content = self
             .storage_engine
             .retrieve(self.safe_username(), message_id)
@@ -517,9 +523,9 @@ impl<A: AuthEngine, S: StorageEngine> IMAPSession<A, S> {
         Ok(content)
     }
 
-    async fn write_raw<W: AsyncWrite + Unpin>(&self, writer: &mut W, data: &str) {
+    async fn write_raw<W: AsyncWrite + Unpin>(&self, writer: &mut W, data: &[u8]) {
         debug!(bytes = data.len(), ">> [DATA]");
-        writer.write_all(data.as_bytes()).await.ok();
+        writer.write_all(data).await.ok();
     }
 
     async fn write_inner<W: AsyncWrite + Unpin>(
@@ -577,6 +583,14 @@ fn message_flags(entry: &MessageEntry) -> String {
         flags.push("\\Flagged");
     }
     flags.join(" ")
+}
+
+/// Returns an item of a `FETCH` response whose content follows its length,
+/// byte for byte.
+fn literal(name: &str, content: &[u8]) -> Vec<u8> {
+    let mut item = format!("{name} {{{}}}\r\n", content.len()).into_bytes();
+    item.extend_from_slice(content);
+    item
 }
 
 /// The main entry point of the Mailsis IMAP server.
@@ -1139,6 +1153,70 @@ mod tests {
             .unwrap();
         assert!(first.seen);
         assert!(!second.seen);
+    }
+
+    #[tokio::test]
+    async fn test_imap_uid_fetch_size() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        session.mailbox = Some("INBOX".to_string());
+        let index = session.index.clone().unwrap();
+        index.sync("user@example.com").await.unwrap();
+        let entries = index
+            .entries("user@example.com", Folder::Inbox)
+            .await
+            .unwrap();
+        let raw = index.raw("user@example.com", &entries[0].id).await.unwrap();
+
+        // The size is the one of the email, told by the index when there is one
+        for indexed in [true, false] {
+            if !indexed {
+                session.index = None;
+            }
+            let mut output = Vec::new();
+            let parts = vec!["A1", "UID", "FETCH", "1:9", "(RFC822.SIZE)"];
+            session
+                .handle_uid_fetch(&mut output, "A1", &parts)
+                .await
+                .unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(&format!("RFC822.SIZE {})", raw.len())));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_imap_uid_fetch_body_bytes() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut session = test_indexed_session(&temp_dir).await;
+        session.mailbox = Some("INBOX".to_string());
+        let raw = b"Subject: Latin\r\nDate: Tue, 1 Dec 2026 09:00:00 +0000\r\n\r\ncaf\xe9";
+        let message = EmailMessage::with_id(
+            "latin".to_string(),
+            "sender@example.com".to_string(),
+            "user@example.com".to_string(),
+            String::new(),
+            raw.to_vec(),
+        );
+        session.storage_engine.store(&message).await.unwrap();
+        let index = session.index.clone().unwrap();
+        index.sync("user@example.com").await.unwrap();
+
+        // The bytes that aren't UTF-8 are sent as stored, and counted right
+        let mut output = Vec::new();
+        let parts = vec!["A1", "UID", "FETCH", "1:9", "(FLAGS", "BODY[])"];
+        session
+            .handle_uid_fetch(&mut output, "A1", &parts)
+            .await
+            .unwrap();
+        let expected = [
+            format!("FLAGS () BODY[] {{{}}}\r\n", raw.len()).as_bytes(),
+            raw,
+            b")\r\n",
+        ]
+        .concat();
+        assert!(output
+            .windows(expected.len())
+            .any(|window| window == expected));
     }
 
     #[tokio::test]

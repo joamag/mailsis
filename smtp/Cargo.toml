@@ -26,6 +26,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "chrono"] }
 mailsis-utils = { path = "../crates/utils", version = "0.2.4" }
 
+# The allocator of musl, on which the Alpine image is built, is slow with many threads
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
 [dev-dependencies]
 lettre = { version = "0.11", features = ["tokio1", "tokio1-native-tls"] }
 native-tls = "0.2"
+tempfile = "3.8"
+tokio = { version = "1", features = ["test-util"] }
