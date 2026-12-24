@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Added a check that who signs in to the SMTP server only sends as themselves, where only known users are accepted - [#25](https://github.com/joamag/mailsis/issues/25)
 * Added limits to the size of an email, the time of a session and the failed sign-ins of the SMTP server - [#25](https://github.com/joamag/mailsis/issues/25)
 * Added support for the PROXY protocol to the SMTP server, so that it knows who connects through a proxy - [#25](https://github.com/joamag/mailsis/issues/25)
+* Added the option to accept emails without waiting for the disk - [#25](https://github.com/joamag/mailsis/issues/25)
+* Added support for clients that send several SMTP commands at once - [#25](https://github.com/joamag/mailsis/issues/25)
 * Added the SPF, DKIM and DMARC checks to the Docker images - [#25](https://github.com/joamag/mailsis/issues/25)
 * Added a description of the architecture, with diagrams of how the servers fit together and how email travels through them - [#21](https://github.com/joamag/mailsis/issues/21)
 
@@ -28,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Made the IMAP server need the database of the mailbox to start, and pick up new email on SELECT and NOOP - [#21](https://github.com/joamag/mailsis/issues/21)
 * Made the IMAP server mark an email read once its body is fetched - [#21](https://github.com/joamag/mailsis/issues/21)
 * Made the SMTP server record how each email was received and where it was routed - [#21](https://github.com/joamag/mailsis/issues/21)
+* Made the SMTP server store many times more emails a second, with the metadata written in the background - [#25](https://github.com/joamag/mailsis/issues/25)
+* Made the checks of who sent an email ask the DNS for everything at once - [#25](https://github.com/joamag/mailsis/issues/25)
 * Made the SMTP server accept an email only once it is stored - [#25](https://github.com/joamag/mailsis/issues/25)
 * Made the SMTP server greet with its configured name, in place of localhost - [#25](https://github.com/joamag/mailsis/issues/25)
 * Made the SMTP server take passwords over an encrypted connection only - [#25](https://github.com/joamag/mailsis/issues/25)

@@ -8,21 +8,22 @@
     <text x="32" y="122" fill="#FFEFE4" xml:space="preserve">250-localhost greets you</text>
     <text x="32" y="144" fill="#FFEFE4" xml:space="preserve">250-SIZE 36700160</text>
     <text x="32" y="166" fill="#FFEFE4" xml:space="preserve">250-8BITMIME</text>
-    <text x="32" y="188" fill="#FFEFE4" xml:space="preserve">250 STARTTLS</text>
-    <text x="32" y="210" fill="#FF6C2E" xml:space="preserve">MAIL FROM:&lt;sender@localhost&gt;</text>
-    <text x="32" y="232" fill="#FFEFE4" xml:space="preserve">250 OK</text>
-    <text x="32" y="254" fill="#FF6C2E" xml:space="preserve">RCPT TO:&lt;recipient@localhost&gt;</text>
-    <text x="32" y="276" fill="#FFEFE4" xml:space="preserve">250 OK</text>
-    <text x="32" y="298" fill="#FF6C2E" xml:space="preserve">DATA</text>
-    <text x="32" y="320" fill="#FFEFE4" xml:space="preserve">354 End data with &lt;CR&gt;&lt;LF&gt;.&lt;CR&gt;&lt;LF&gt;</text>
-    <text x="32" y="342" fill="#FF6C2E" xml:space="preserve">Subject: Hello from Mailsis</text>
-    <text x="32" y="364" fill="#FF6C2E" xml:space="preserve">From: sender@localhost</text>
-    <text x="32" y="386" fill="#FF6C2E" xml:space="preserve">To: recipient@localhost</text>
-    <text x="32" y="430" fill="#FF6C2E" xml:space="preserve">It works.</text>
-    <text x="32" y="452" fill="#FF6C2E" xml:space="preserve">.</text>
-    <text x="32" y="474" fill="#FFEFE4" xml:space="preserve">250 Message accepted</text>
-    <text x="32" y="496" fill="#FF6C2E" xml:space="preserve">QUIT</text>
-    <text x="32" y="518" fill="#FFEFE4" xml:space="preserve">221 Bye</text>
+    <text x="32" y="188" fill="#FFEFE4" xml:space="preserve">250-PIPELINING</text>
+    <text x="32" y="210" fill="#FFEFE4" xml:space="preserve">250 STARTTLS</text>
+    <text x="32" y="232" fill="#FF6C2E" xml:space="preserve">MAIL FROM:&lt;sender@localhost&gt;</text>
+    <text x="32" y="254" fill="#FFEFE4" xml:space="preserve">250 OK</text>
+    <text x="32" y="276" fill="#FF6C2E" xml:space="preserve">RCPT TO:&lt;recipient@localhost&gt;</text>
+    <text x="32" y="298" fill="#FFEFE4" xml:space="preserve">250 OK</text>
+    <text x="32" y="320" fill="#FF6C2E" xml:space="preserve">DATA</text>
+    <text x="32" y="342" fill="#FFEFE4" xml:space="preserve">354 End data with &lt;CR&gt;&lt;LF&gt;.&lt;CR&gt;&lt;LF&gt;</text>
+    <text x="32" y="364" fill="#FF6C2E" xml:space="preserve">Subject: Hello from Mailsis</text>
+    <text x="32" y="386" fill="#FF6C2E" xml:space="preserve">From: sender@localhost</text>
+    <text x="32" y="408" fill="#FF6C2E" xml:space="preserve">To: recipient@localhost</text>
+    <text x="32" y="452" fill="#FF6C2E" xml:space="preserve">It works.</text>
+    <text x="32" y="474" fill="#FF6C2E" xml:space="preserve">.</text>
+    <text x="32" y="496" fill="#FFEFE4" xml:space="preserve">250 Message accepted</text>
+    <text x="32" y="518" fill="#FF6C2E" xml:space="preserve">QUIT</text>
+    <text x="32" y="540" fill="#FFEFE4" xml:space="preserve">221 Bye</text>
   </g>
   <text x="502" y="42" fill="#FFEFE4" font-size="17" font-weight="700" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif">Reading it back<tspan dx="10" fill="#D2AC9A" font-size="14" font-weight="400">IMAP, port 1430</tspan></text>
   <g font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="14">

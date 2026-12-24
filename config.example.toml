@@ -45,6 +45,7 @@ credentials_file = "passwords/example.txt"   # One "user:password" per line
 type = "file_storage"
 path = "mailbox"               # Relative to project root
 metadata = true                # Store metadata in SQLite
+sync = true                    # Wait for the disk before accepting an email
 
 # Redis queue (requires: cargo build --features redis)
 # [smtp.handlers.redis_queue]

@@ -121,7 +121,7 @@ Configuration is loaded from `config.toml` by default. See `config.example.toml`
 | `smtp.aliases` | | | Users who receive the emails of other addresses, such as `postmaster@example.com` |
 | `smtp.auth.credentials_file` | `passwords/example.txt` | | Users allowed in, one `user:password` per line, nobody without the file |
 
-An email is accepted once it is stored, and never in part. Users sign in after `STARTTLS` only, and wait 15 minutes after too many wrong passwords. A client has at most 20 sessions at once, and a session ends after 20 refused commands.
+An email is accepted once it is stored on the disk, and never in part. The emails that arrive together share the wait for the disk, so many connections store far more than one. With `sync = false` in a `file_storage` handler nothing waits for it, which is many times faster for a single connection, and the emails of the last seconds are lost in a power cut. Users sign in after `STARTTLS` only, and wait 15 minutes after too many wrong passwords. A client has at most 20 sessions at once, and a session ends after 20 refused commands.
 
 ### Receiving email for a domain
 
