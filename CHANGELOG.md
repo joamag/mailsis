@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Made the IMAP server mark an email read once its body is fetched - [#21](https://github.com/joamag/mailsis/issues/21)
 * Made the SMTP server record how each email was received and where it was routed - [#21](https://github.com/joamag/mailsis/issues/21)
 * Made the SMTP server accept an email only once it is stored - [#25](https://github.com/joamag/mailsis/issues/25)
+* Made the SMTP server greet with its configured name, in place of localhost - [#25](https://github.com/joamag/mailsis/issues/25)
 * Made the SMTP server take passwords over an encrypted connection only - [#25](https://github.com/joamag/mailsis/issues/25)
 * Made the servers start without a credentials file, with nobody able to sign in - [#19](https://github.com/joamag/mailsis/issues/19)
 * Made the IMAP server take its users from the credentials file of the configuration - [#19](https://github.com/joamag/mailsis/issues/19)
@@ -42,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Fixed the IMAP session ending when a client fetches past the last email
 * Fixed emails with folded headers, as nearly all of them have, being stored damaged - [#25](https://github.com/joamag/mailsis/issues/25)
 * Fixed emails with text that isn't UTF-8 being stored damaged - [#25](https://github.com/joamag/mailsis/issues/25)
+* Fixed emails keeping the dot added while sending them to the lines that start with one - [#25](https://github.com/joamag/mailsis/issues/25)
+* Fixed the connection hanging after an email with nothing in it - [#25](https://github.com/joamag/mailsis/issues/25)
+* Fixed an email replacing another one with the same identifier, when the identifiers are taken from the emails - [#25](https://github.com/joamag/mailsis/issues/25)
+* Fixed the IMAP server telling a wrong size for the emails - [#25](https://github.com/joamag/mailsis/issues/25)
 * Fixed half an email being stored when the connection was lost - [#25](https://github.com/joamag/mailsis/issues/25)
 * Fixed the sender of an email being able to forge the results of its checks - [#25](https://github.com/joamag/mailsis/issues/25)
 * Fixed the delivery of large emails to other servers stopping before their end - [#25](https://github.com/joamag/mailsis/issues/25)

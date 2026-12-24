@@ -101,6 +101,7 @@ default = "local"
 # type = "email_auth"
 # authserv_id = "mail.example.com"    # Defaults to smtp.hostname if omitted
 # reject = true                       # Refuse emails that fail DMARC when the sender asks for it
+#                                     # and ask again for the ones that can't be checked yet
 
 # -- Routing Rules --------------------------------------------------
 
